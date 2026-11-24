@@ -5,6 +5,7 @@
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 @~/.claude/includes/critical-rules.md
+@~/.claude/includes/elixir-security-adjudications.md
 
 <!--
   Eager floor only (Opus 4.8 selective-load — see ~/.claude/setup-guide.md § Elixir Library).

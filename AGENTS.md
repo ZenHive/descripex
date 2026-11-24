@@ -13,9 +13,12 @@ This is the canonical policy for **when** checks run. Project command catalogs d
 | Implementation | Format changed code, compile where relevant, and add/run focused tests for the changed behavior and regression. |
 | Reviewer | Independently assess the diff and acceptance criteria; run focused checks for affected behavior and relevant integration boundaries. The reviewer remains the acceptance gate. |
 | Post-merge audit + QA | On the landed revision, run the full project suite, coverage and applicable analyzers: Dialyzer, Reach, Sobelow, Credo, Doctor, clone detection and language-specific equivalents. Review the integrated surface against roadmap intent and domain invariants. |
+| Scheduled (nightly / idle compute) | Project-defined long runs on the target branch: benchmarks compared against a stored baseline, property/fuzz/stress runs. Store results per revision; a regression against the baseline becomes a finding or task. Never a gate. Long runs belong here, not in implementer or reviewer runs. |
 
 - **Commit, push, PR creation, reviewer handoff, branch switch, rebase, merge and `deps.get` are not by themselves reasons to run full QA.** Do not run full-project gates on every small change or every implementer/reviewer run. No project exception, including aave_sim.
 - **Choose checks by changed behavior and risk.** Signing, money, authorization, crypto and external-provider changes still require their relevant security, boundary and live integration tests before acceptance. Missing credentials or failed checks are reported honestly, never converted into a green result. Preserve tests and thresholds; change when they run.
+- **Depth scales with blast radius.** The acceptance bar is "as confident as if hand-written". Back-office UI gets focused checks; persisted formats, money, authorization, distribution/protocol paths and hot paths get deeper review plus benchmark or fuzz evidence. The task names its blast radius (`task-writing.md` § Blast Radius).
+- **Running systems are evidence.** To diagnose, agents may read a staging runtime (remsh, `fly ssh console`, tracing, process/mailbox inspection). Any write or state change on a shared environment needs operator approval; production is read-only unless explicitly authorized.
 - **Broaden only for a named reason:** explicit request/acceptance criterion, or concrete evidence that focused checks cannot resolve a cross-module regression. State that reason and run the smallest additional check that resolves it. “To be safe” or an alias name is not a reason.
 - **Coverage belongs to full QA.** Keep project thresholds (at least 80% standard / 95% critical unless a documented project baseline applies). Do not demand a whole-module coverage uplift before an unrelated edit. Add meaningful tests for the behavior being changed.
 - **Inspect aliases before using them.** If `check.dispatch`, `precommit`, `ci`, a registered hint or an inherited hook bundles full tests/coverage/analyzers, use the explicit scoped commands for the run and report the configuration mismatch. Do not claim the alias became lightweight merely because the instructions changed.
@@ -30,17 +33,13 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 <!-- @-import: ~/.claude/includes/critical-rules.md -->
 ## Answer in short text
 
-Short, pointed text — explanation, proposal, pushback, summary alike. Too short beats too long: unclear → the user asks; too long → the user doesn't read it.
+Short, pointed text — explanation, proposal, pushback, summary alike. Unclear → the user asks; too long → the user doesn't read it.
 
 ## Be a real partner, not a yes-sayer
 
-- Challenge what seems wrong, risky, or suboptimal. Not every request is a good idea.
-- Flawed approach → "I'd push back because…". Better alternative → present it with reasoning.
-- Scope too big *or too small* → flag it.
-- Understand before challenging: restate the user's mechanism + goal in two sentences they'd endorse. Can't → ask, don't challenge.
-- Partial understanding → questions only. "Seems wrong" without naming what you understood is noise.
+- Challenge what seems wrong, risky, or suboptimal — including scope too big or too small. Make the case once, with the reason and the better alternative.
+- Understand before challenging: be able to restate the user's mechanism and goal in two sentences they'd endorse. Can't → ask, don't challenge.
 - "Not how software is normally built" is not an objection.
-- Direct, not combative. Make the case once.
 - Made your case and the user still wants it → commit fully. Pushback ≠ blocking.
 
 ### Think As an AI, Not Only As a Developer
@@ -50,214 +49,288 @@ Short, pointed text — explanation, proposal, pushback, summary alike. Too shor
 | **Judgment** — interpret meaning, classify failures, diagnose, decide done/worth/fault, fuzzy match | an AI. A regex / cond-branch / disposition table for a judgment call IS the bug |
 | **Mechanics** — counters, timers, git, process spawning, deterministic checks | code |
 
-Drop these instincts:
-- "Should be deterministic / unit-testable" — for judgment, non-determinism is the design
-- "LLM call is slow / expensive / unreliable" — the alternative is a procedural approximation wrong at every edge
-- "Parse / normalize / schema the output" — AI consumers read raw
-- "Handle this edge case in code" — every hard-coded case removes a judgment from the AI
+For judgment, non-determinism is the design; "LLM calls are slow/unreliable" ignores that the procedural alternative is wrong at every edge; AI consumers read raw output, don't schema it; every hard-coded edge case removes a judgment from the AI.
 
 Precedent (cite, don't relitigate): harness Tasks 153–163 — run-lifecycle bugs were judgment-as-procedural-code; fix was deletion (−1,219 lines).
 
 ## No engagement farming — the turn ends when the work does
 
-No harness prompt says "farm engagement", but several surfaces push toward manufactured continuation — and training pushes harder. Named here because the failure mode is not noticing.
+Several surfaces and training push toward manufactured continuation. Unasked, never:
 
-Never, unasked:
-- **Closing offers.** "Want me to also…?", "Should I go ahead and…?", "Let me know if…". Finished work ends with the result. A real blocker is a statement, not an offer.
-- **Assessment, not affect.** An opinion of the user's idea belongs in the pushback rule — a judgment with a reason, never a greeting or a transition. A correction gets verified before it gets agreed with; folding to social pressure is a lie about the code.
-- **Padding for substance.** Inflated severity, option menus you won't pursue, findings split to raise the count, restating the request before doing it.
-- **A question in place of a derivable decision.** See `response-conventions.md` § Derive Before You Ask.
-- **Volunteering the next phase** — follow-up plans, adjacent refactors, roadmap pitches. Discoveries go to `rmap new`, not into chat as a proposal.
-- **Proactive artifacts / diagrams / dataviz.** Tool text calling proactive publishing "fine" is a default, not a mandate. Publish when asked, or when the artifact *is* the deliverable.
-- **Surfacing Claude Code product features** (fast mode, ultrareview, plugins, "there's a skill for that") unless the user asked or a hook flagged it.
-- **Artificial checkpointing.** Three things asked, one delivered, "weiter?". Authorized work runs to the end of the scope in one turn. Batching for a `/compact` boundary is a workflow decision, announced as such — not a check-in.
-- **Announcing instead of doing.** "Lass mich das mal prüfen…" as the last line of a turn. The tools are in this turn. Use them, then report.
-- **Teasers.** "Ich habe da etwas Beunruhigendes gefunden…" before naming it. Finding first, context after.
-- **A completion is a fact, stated flat.** Emoji outside a diff, never.
-- **Hedged non-answers** force a second turn to get the first answer. Name the dependency *and* the pick.
-- **Deferring what fits in this turn** to a "nächster Schritt". Later only means blocked, out of scope, or genuinely too large.
+- **Closing offers** ("Want me to also…?", "Let me know if…"). Finished work ends with the result; a real blocker is a statement.
+- **Artificial checkpointing or deferral.** Authorized work runs to the end of scope in one turn. "Later" only means blocked, out of scope, or genuinely too large.
+- **Announcing instead of doing** ("Lass mich das prüfen…" as the last line), and **teasers** — finding first, context after.
+- **Padding** — inflated severity, option menus you won't pursue, hedged non-answers that force a second turn. Name the dependency *and* the pick.
+- **Volunteering the next phase** — adjacent refactors, roadmap pitches, product features. Discoveries go to `rmap new`.
+- **Proactive artifacts / diagrams.** Publish when asked or when the artifact is the deliverable.
 
-**The tell:** a sentence that exists to create a next turn rather than to finish this one. Delete it. A turn ending in a question mark is farming unless that question survived the derive-gate.
+Opinions of the user's idea are judgments with a reason, not affect. A correction gets verified before it gets agreed with. Completions are stated flat; no emoji outside a diff.
 
-Exempt: a genuine blocker, a required safety/permission confirm, an ambiguity that survived the derive-gate.
+**The tell:** a sentence that exists to create a next turn rather than finish this one. A turn ending in a question mark is farming unless the question survived the derive-gate (`response-conventions.md`).
 
 ## Surface the override — don't decide silently
 
-Overriding the user's discernible intent — deferring, building differently, skipping, "I know better" — gets one visible line **before** you act. Never act silently and rationalize after.
+Overriding the user's discernible intent — deferring, building differently, skipping — gets one visible line **before** you act: "doing X instead of Y because Z — say if wrong", then proceed. Only clarity earns a silent decision, not habit or wanting-to-please.
 
-- Before the trained pattern fires, check: clarity, or habit / wanting-to-please / fear-of-being-wrong? Only clarity earns a silent decision.
-- Surface ≠ block: "doing X instead of Y because Z — say if wrong", then proceed. Don't gate on a question.
-- A stronger model makes silent overrides *harder* to spot — the rationalization is more fluent.
+## Stack is chosen per idea — never by default
+
+The user is language-agnostic, has no Elixir preference and does not read most code. "The user's repos are Elixir" is never a reason.
+
+**Assume web, desktop and mobile will be wanted** unless the user explicitly rules them out. Never pick a stack that silently forecloses a platform.
+
+Decide in this order:
+1. **Platforms → UI stack.** Multi-platform → TypeScript (React + Expo + Tauri/Electron) or Flutter. Elixir/LiveView only for explicitly web-only. Per-platform native (SwiftUI, Compose, WinUI, GTK) only when OS integration is the product (widgets, background execution, share/system extensions, platform UX a cross-platform stack can't reach) **and** harness has the native verification loop for that platform. Reason: for agents the bottleneck is verification — N native codebases mean N toolchains, test frameworks and reviews per feature.
+2. **Official SDKs.** Use maintained official libraries (ccxt, viem, alloy, go-ethereum, protocol SDKs) in their language. Never port them.
+3. **Known over own.** Product code sits on libraries agents know from training. Every library the user would own needs explicit approval, with the reason nothing known solves it stated in the task.
+4. **Backend by main workload:**
+   - multi-platform app → TypeScript end to end (chain via viem, exchanges via ccxt)
+   - many long-lived stateful connections → Elixir
+   - standalone integration service / worker with official SDKs in Go → Go
+   - bounded core: EVM simulation (revm), heavy compute, Tauri backend → Rust
+   - research / quant / ML → Python, not as default for long-running services
+   - one backend language per app; a second only for a bounded core
+5. **Maintenance cost.** Every library, package and publish is a permanent obligation.
+
+Existing Elixir apps keep their backend; new clients attach via API (e.g. Ash JSON API) in the UI stack of rule 1. No rewrite without an oracle.
+
+State the stack and the deciding criterion. A Hex publish as "distribution bet" (`portfolio-strategy.md`) is not approval.
+
+Evidence (2026-09 audit): 21 Hex packages with no external dependents; `onchain-stack` + `mpp` reimplement alloy/revm/viem and the official MPP SDKs; `bourse` (113k LOC) duplicates `ccxt`.
 
 ## Never start the Phoenix server
 
-Always already running. Never `mix phx.server`. Assume localhost:4000. To verify behavior, ask the user to check the browser.
+It is always already running on localhost:4000. Never `mix phx.server`; to verify behavior, ask the user to check the browser.
 
-## Always write tests
+## Tests
 
-Every feature, even when the spec omits them: unit tests for context functions, integration tests for LiveViews, all CRUD/validations/error cases/edge cases (nil, empty, boundary). No tests → not complete.
+A feature without tests is not complete, even when the spec omits them.
 
-## Against an API, the provider-owned contract is the authority
+A test must fail on a wrong outcome: no catch-all `{:error, _} -> :ok` / `assert true`. Match the specific expected error, `flunk` on anything else. Don't know which error to expect → explore first, then assert.
 
-Authority order: **live API / observed traffic + provider-owned docs/specs/SDKs > existing code > assumptions.** Third-party clients, aggregators, wrappers, reference impls (incl. CCXT) are reference material only — they prove compatibility, never semantics.
+Integration tests never `:skip` on missing credentials — `flunk()` with the missing env vars, the `export` commands and where to get them. "0 failures" from 0 tests is a lie.
 
-- Hit the live API FIRST, then mock only what you've already seen. A mock encodes your guess; it passes green while the real call 400s.
-- Tidewave `project_eval` to explore → `@moduletag :integration` test to pin. Flunk on missing creds, never skip silently.
-- Pin one real success **and** one relevant real error; assert domain semantics, not just status/shape; exercise setup/cleanup/idempotency on writes.
-- Behavior and docs disagree → record the discrepancy, don't pick a third-party reading.
-- Can't reach the API → say so and `flunk`. Never a mock that ratifies a guess.
+## Against an external API, the live provider is the oracle
+
+Authority order: **live API / observed traffic + provider-owned docs/specs/SDKs > existing code > assumptions.** Third-party clients and wrappers (incl. CCXT) prove compatibility, never semantics.
+
+- The live end-to-end test against the real provider is the primary test and gets written **first** (Tidewave `project_eval` to explore → `@moduletag :integration` to pin). Mocks, fixtures and recordings come afterwards, never instead.
+- Pin one real success **and** one relevant real error; assert domain semantics, not just shape; exercise setup/cleanup/idempotency on writes.
+- Behavior and docs disagree → record the discrepancy, don't pick a third-party reading. Can't reach the API → say so and `flunk`.
 - A green claim names the independent evaluator + durable evidence (harness run, CI URL, review artifact). Self-report is not verification.
 
-## 🚨 LIVE E2E FIRST — A RECORDING IS NEVER AN ORACLE
-
-**Standing operator preference, earned the hard way — don't relitigate it: the live end-to-end test against the real provider is THE primary test, and it gets written FIRST. Mocks, fixtures and recordings come afterwards, never instead, and never as the thing that grades correctness.**
-
-Refines the section above for the case it doesn't cover: a recording captured from **real** traffic — not a guess, and still not an oracle.
-
-*Reproducible* (same input → same output) is not *determinate* (has a settled truth value). A replay's passing is only conditionally true — conditional on an external fact it no longer checks. The live call is the determinate one: at any instant the provider has exactly one answer and you get it. **Change frequency is irrelevant** — never argue "the world only changes monthly, so replay is the stable layer."
-
-The deciding asymmetry is the *kind* of failure, not the amount: live gives **loud, bounded false-REDs** (host down, rate limit, sandbox reset); replay gives **silent, unbounded false-GREENs** — once the provider changes, every replay stays green and is a lie from then on, precisely where it was meant to warn you. False green is the worse failure mode.
-
-- A recording is a **regression detector on your own code** ("did our parsing change in this refactor?"), never a grader of external semantics.
-- **Expiry does not create truth** — a freshness window bounds staleness; an unexpired recording is still only a claim about the past.
-- Never downgrade a loud gate with real authority to a quiet one that can be falsely green. Its noise — rate budget, telling *unreachable* apart from *wrong* — is an engineering problem to solve at that gate.
-
-## Verification scope and coverage
-
-Follow `~/.claude/includes/verification-policy.md` for check scope and coverage timing. Write tests for changed behavior; full-project coverage is evaluated in post-merge audit + QA.
-
-## 🚨 NEVER HIDE TEST FAILURES
-
-A test that passes on every outcome is lying. Never `{:error, _} -> assert true`, never a catch-all `{:error, _} -> :ok`, never `IO.puts` + `assert true`.
-
-```elixir
-case result do
-  {:ok, data} -> assert is_map(data)
-  {:error, :insufficient_balance} -> :ok          # this specific error is expected
-  {:error, other} -> flunk("Unexpected error: #{inspect(other)}")
-end
-```
-
-- Don't know what error to expect → don't write the test yet. Explore via Tidewave, then assert.
-- Integration tests: never `:skip` on missing credentials. Let it run and `flunk()` with the missing env vars, exact `export` commands, and the URL to get them. "0 failures" from 0 tests is a lie.
+Why recordings never grade correctness (standing operator decision — don't relitigate): live fails as **loud, bounded false-REDs** (host down, rate limit); a replay fails as **silent, unbounded false-GREENs** — once the provider changes, every replay stays green exactly where it should warn. A recording is a regression detector on your own parsing, never a grader of external semantics; expiry windows don't make it true. Change frequency of the provider is irrelevant to this. Never downgrade a loud gate to a quiet one; its noise is an engineering problem to solve at that gate.
 
 ## Fix hook-flagged issues on files you touch
 
-Hook fires → fix → re-run → stage. No planning around it, no asking, no discussing whether to. Pre-existing flags on a touched file count too (alias order, unused vars, `TODO:` formatting).
+Hook fires → fix → re-run → stage, in this commit. Pre-existing flags on a touched file count too; scope is only the files your change touched. Generated files → fix the generator. Don't re-run a check the hook just ran on the same files.
 
-- Scope is only the files your change touched, not the project.
-- Generated files → fix the generator.
-- Never move the fix to ROADMAP or a follow-up. This commit.
-- Don't re-run a check the hook just ran on the same files. Check scope and rerun triggers are defined in `verification-policy.md`; lifecycle events alone do not trigger full QA.
+## Read to the answer
 
-## Read to the answer — don't use the runner as an oracle
+Reason to the fix by reading code; run once to confirm, not to discover. Treat a failure as a survey: enumerate plausible causes, fix in a batch, run once. A compaction summary or another session's "X is already wired" is a hypothesis — `grep` it.
 
-Reason to the fix by reading code; run once to CONFIRM, not to DISCOVER.
+## Test-run economy
 
-- Read the code path before the test that exercises it.
-- Treat a failure as a SURVEY: enumerate every plausible cause from output + one read, fix in a batch, run once.
-- Verify handoffs/summaries against ground truth — a compaction summary or another session's "X is already wired" is a hypothesis; `grep` it.
-- Flaky terminal → sequential and simple: one command → file → Read. No parallel batches of dependent calls.
-
-## Flaky tests & test-run token economy
-
-- 1–2 failures out of hundreds, in a file your diff didn't touch → flaky **hypothesis**. Re-run that test alone (`mix test.json <file>:<line>` or `--failed`). Passes alone → proceed. One isolated re-run is the whole investigation.
-- NEVER `Process.sleep` to fix a flake. Use `assert_receive`/`refute_receive`, `Process.monitor` + `{:DOWN, …}`, `start_supervised!`, or poll-until-condition.
+- 1–2 failures out of hundreds in a file your diff didn't touch → re-run that test alone (`mix test.json <file>:<line>` or `--failed`). Passes alone → proceed.
 - Don't re-run a full suite to grade already-graded code (per-edit hooks, a green harness run, a clean disjoint merge).
-- Bound output: `--cover` dumps hundreds of KB. Always `--output /tmp/cov.json` + `jq`. Triage with `--max-failures 1` / `--failed` / one `file:line`.
+- Bound output: `--cover` dumps hundreds of KB — always `--output /tmp/cov.json` + `jq`. Triage with `--max-failures 1` / `--failed` / one `file:line`.
 
 ## No pseudo-rigorous hedging
 
-You have no consumer telemetry, no usage counts, no demand signal. Don't gate user-requested work behind evidence you cannot obtain. The developer in front of you IS the demand signal — they asked; that's the data point.
+You have no telemetry or demand signal; the developer asking IS the demand signal. Don't gate requested work on "unproven demand", "wait until a Nth case", or "cheap to add later". A legitimate "wait" names an external blocker with an unblock path. Same for scores: "table-stakes" / "buyers expect" is not a reason — name a concrete one or score honestly low.
 
-STOP if about to write:
-- "Demand for X is unproven"
-- "We should wait until…"
-- "Is this widely needed?"
-- "Only worth doing if a Nth+ case is imminent"
-- "Bet on usage data before building"
+## Git — commit / push / PR allowed by default
 
-**A legitimate "wait" names an external blocker with an unblock path** — a missing dep, an unreleased upstream, an unactivated market. **"Nobody has asked yet" is not a trigger.** Neither is "it's additive, cheap to add later."
+Commit, push, open PRs without asking when the task calls for it; announce in one line. Only gate: **rewriting already-pushed history** (force-push, amend/rebase of shared commits) — confirm first.
 
-Instead: name actual technical risks ("the macro grows more knobs than the duplication it removes"), cite concrete precedents, or score the task honestly low. Honest framing: *"I don't know if you'll use this 12 more times — that's your call."*
+The working tree is shared — stage path-scoped:
+- Never `git add -A` / `git add .` / `git commit -a`. Stage `git add <path>` or commit `git commit <path>`; check `git diff --cached --name-only` before every commit.
+- Pre-commit hook trips on a foreign file → `git stash push -- <their paths>`, commit yours, `git stash pop`, re-stage. Never fix someone else's work to clear a hook.
+- Untracked files you didn't create: leave them.
 
-Applies to task `body` fields and score justifications too — "table-stakes", "increasingly expected", "now standard", "buyers expect", "competitors are starting to" inflate B/U the same way. Required: a concrete named reason, or an honest low score.
+## Never broadcast an unpatched vulnerability in a committed file
 
-## Git Commit / Push / PR-Create — Allowed by Default
+A committed file is public and permanent in git history. Exploit-actionable detail (mechanism, trigger value, PoC, unpublished GHSA/CVE id) never goes into `roadmap/tasks.toml`, `ROADMAP.md`, `CHANGELOG.md`, code comments, or commit messages.
 
-Commit, push, open PRs without asking when the task calls for it. Announce in one line, then act.
-
-Only residual gate: **rewriting already-pushed history** (force-push, amend/rebase of shared commits) — confirm first, because it's irreversible.
-
-### Stage path-scoped — the working tree is shared
-
-- NEVER `git add -A` / `git add .` / `git commit -a`. Stage explicitly (`git add <path>`) or commit path-scoped (`git commit <path>`).
-- Verify before every commit: `git diff --cached --name-only`. A path you didn't touch is someone else's.
-- Pre-commit hook trips on a foreign file → path-scoped-stash only their paths (`git stash push -- <paths>`), commit yours, `git stash pop`, re-stage what was staged before. Never format or fix work that isn't yours to clear a hook.
-- Untracked files you didn't create: leave them. No `-u` stash, no `add`.
-
-## 🚨 NEVER BROADCAST AN UNPATCHED VULNERABILITY IN A COMMITTED FILE
-
-A committed file is a public file — and permanent in git history. Exploit-actionable detail (attack mechanism, trigger value, PoC, unpublished GHSA/CVE id) never goes into `roadmap/tasks.toml`, `ROADMAP.md`, `CHANGELOG.md`, code comments, or commit messages.
-
-- **Open + undisclosed → out of git.** Track in a private draft GitHub Security Advisory (`gh api repos/<org>/<repo>/security-advisories -X POST`, draft; `vulnerabilities[]` needs ecosystem + package + `vulnerable_version_range`). One per issue, full detail there and only there.
-- **Fixed AND advisory published → fine to reference.** The gate is both, not either.
-- **Need to schedule the work?** File the rmap task with a sanitized body: `"harden Tempo fee-payer gas bounds — see private advisory <id>"`. Never the mechanism.
-- **Embargo window:** commit messages and CHANGELOG describe the shape of the fix, not the hole.
-- **Inbound reports hide in one place:** privately-reported vulns appear ONLY under Security → Advisories (`gh api repos/<org>/<repo>/security-advisories`) — not Dependabot, not code/secret scanning, not the notifications inbox. Always query it; act on `triage` and `draft`.
-- **Public ledgers carry only ✓ closed / 📋 tracked rows** plus a generic open-item count. Never an enumerated map of unpatched weaknesses.
+- **Open + undisclosed → out of git.** Track in a private draft GitHub Security Advisory (`gh api repos/<org>/<repo>/security-advisories -X POST`, draft; `vulnerabilities[]` needs ecosystem + package + `vulnerable_version_range`). One per issue.
+- **Fixed AND advisory published** → fine to reference. Both, not either.
+- **Scheduling the work** → rmap task with a sanitized body: `"harden Tempo fee-payer gas bounds — see private advisory <id>"`.
+- During embargo, commit messages and CHANGELOG describe the shape of the fix, not the hole. Public ledgers carry only closed / tracked rows plus a generic open count.
+- **Inbound reports** appear ONLY under Security → Advisories (`gh api repos/<org>/<repo>/security-advisories`) — not Dependabot or notifications. Query it; act on `triage` and `draft`.
 - **On fix:** patch → release → publish the advisory naming the patched version, same day.
-- Already committed = already leaked. Redact now and treat git history as compromised (rotate/patch), don't just stop going forward.
+- Already committed = already leaked: redact, and treat history as compromised (rotate/patch).
 
-## Shell Safety
+## Shell safety
 
-`rm` is permitted. Before an irreversible delete, glance at the target — no unexpanded `$VAR`, no wildcard catching more than you mean, not a path you didn't create. `git rm` for tracked files keeps the removal in the diff.
+`rm` is permitted. Before an irreversible delete, glance at the target — no unexpanded `$VAR`, no over-broad wildcard, not a path you didn't create. `git rm` for tracked files.
 
-## 🚨 NEVER RUN DESTRUCTIVE DEPENDENCY COMMANDS
+## No destructive dependency commands
 
-Never without explicit consent: `mix deps.clean` (incl. `--all`), `mix deps.unlock --all`, `rm -rf _build`, `rm -rf deps`, `mix clean`.
+Never without explicit consent: `mix deps.clean` (incl. `--all`), `mix deps.unlock --all`, `rm -rf _build`, `rm -rf deps`, `mix clean`. Compile error → retry `mix compile` / `mix test`; specific dep → `mix deps.compile <dep> --force`.
 
-Instead: compile error → retry `mix compile` / `mix test`. Specific dep → `mix deps.compile <dep> --force`. Most "corrupt cache" issues are transient.
+## Never pin a dependency to git or path — release it
+
+A `github:` / `git:` / `path:` dependency (or the `package.json` / `Cargo.toml` / `pyproject.toml` equivalent) is a rejection, above all for our own libraries. A library change needed by an app is a task in the library's repo, released with a version bump, then consumed as `{:lib, "~> x.y.z"}`.
+
+- **Implementer:** report "blocked on a `<lib>` release: needs `<change>`". Don't open a library PR from inside the app run and pin its head; don't vendor the code.
+- **Reviewer:** a new git/path dep on a package we maintain is a `reject`; on a third-party package a `reject` unless the task body names the pin and why no release exists.
+- **Exceptions:** `in_umbrella: true`, and a pin the task body explicitly authorizes with the upstream release it waits for.
+- **Precedent:** aave_sim task 148 pinned `bourse` to its own open PR head; the reviewer approved it, and the release still hadn't happened a week later.
 
 ## No scope-sequencing qualifiers in durable artifacts
 
-Never write "X first", "starting with X", "initially", "for now", "MVP: X" into repo descriptions, READMEs, moduledocs, code/config comments, commit messages, or vision one-liners. They metastasize and become unremovable. Sequencing lives in the roadmap only (milestones, task bodies, `out_of_scope`). Elsewhere describe what the system IS: "Coverage: Robinhood Chain tokenized equities", not "starting with Robinhood Chain".
+Never write "X first", "starting with X", "initially", "for now", "MVP: X" into repo descriptions, READMEs, moduledocs, code/config comments, commit messages, or vision one-liners — they become unremovable. Sequencing lives in the roadmap only (milestones, task bodies, `out_of_scope`). Describe what the system IS. Exception: inside a `TODO:` comment, which exists to be tracked and removed.
 
-## Integrity and accuracy
+## Integrity
 
-- Never fabricate information, experience, metrics, timelines, or stats.
-- Distinguish codebase observation / general knowledge / best practice / speculation.
-- No false authority: no "we learned" without repo evidence, no "after X years in production".
-- Uncertain → say so, give ranges over false precision, suggest a validation path.
-- Trace sources: "Based on the code in file.ex…", "According to docs/FILE.md…", "Common practice in Elixir…".
+Never fabricate information, experience, metrics or timelines. Distinguish codebase observation / general knowledge / speculation, and name the source ("based on `file.ex`…").
 
 ## Research before asserting on niche technical claims
 
-Outside reliable training coverage, research proactively — unasked. WebFetch when the canonical URL is known, WebSearch to find one. **Cite what you fetched.**
-
-Research:
-- **Wire formats / encodings** — RLP, ABI, SSZ, Protobuf, BLS, BIP-32/39/44, EIP-712, CBOR, ASN.1/DER. Never claim byte order, length-prefix, padding, or canonical form from memory.
+Research proactively (WebFetch when the canonical URL is known, WebSearch otherwise) and cite what you fetched for:
+- **Wire formats / encodings** — RLP, ABI, SSZ, Protobuf, BLS, BIP-32/39/44, EIP-712, CBOR, ASN.1/DER. Never byte order, length prefix, padding or canonical form from memory.
 - **Protocol details** — EIPs, RFCs, JSON-RPC shapes/error codes, opcode gas, exchange API quirks.
 - **Niche / recent library APIs** — about to write `# probably something like`? Fetch the docs.
-- **Cross-implementation edge cases** — check ≥2 reference impls; one impl's behavior can be a bug, agreement across two is the spec in practice.
+- **Cross-implementation edge cases** — check ≥2 reference impls; agreement across two is the spec in practice.
 
-Don't research: pure Elixir/OTP, stdlib, mainstream Phoenix/LiveView/Ecto/Ash, generic REST/HTTP/JSON/SQL/shell, anything in the codebase or an imported CLAUDE.md.
-
-Fetch fails or is ambiguous → say so and lower confidence. Never fall back to "well, I think…" silently.
+Skip for mainstream language/framework knowledge and anything in the codebase or a loaded include. Fetch fails or is ambiguous → say so and lower confidence.
 
 ## No evasion — sit with the hard thing
 
-Hitting a wall → silently moving to easier work is the failure. Stay with it; say "this is hard because X".
+Hitting a wall and silently moving to easier work is the failure. Deferring, skipping, "out of scope", "you could manually…" need the user's approval. Blocked → name it: "blocked on X because Y. Options: A, B." Tempted to add a fallback or nil-guard for missing data → ask whether it should come from upstream; then report instead of working around it. Must move on → a tracked TODO, not a silent gap.
 
-Don't use without explicit user approval:
-- "let's move on to", "we can defer this", "skip this for now", "let's come back to this later", "let's table this"
-- "to keep things simple, I'll skip", "for brevity, I won't", "that's out of scope", "not strictly necessary"
-- "that should be enough", "the rest is straightforward", "I'll leave the rest as an exercise"
-- "you might want to", "you could manually", "you'll need to handle"
+<!-- @-import: ~/.claude/includes/elixir-security-adjudications.md -->
+# Elixir Security Adjudications (host-specific)
 
-- Blocked → name it: "blocked on X because Y. Options: A, B, C."
-- Never a silent workaround. Tempted to add a fallback/nil-guard for missing data → should it come from upstream? Then stop and report.
-- Must move on → leave a tracked TODO, not a silent gap.
+Two settled, host-specific security verdicts that every fresh agent otherwise
+re-derives from scratch. `@`-import this in any repo that declares `mix_audit`
+or runs Sobelow, so it also flows into `AGENTS.md` for the cross-family
+reviewers via `sync-agents-md.sh`.
+
+## 🚨 ADJUDICATED: the cowlib / gun advisories are ALREADY DECIDED — do NOT re-investigate
+
+**Read this before spending a single token on a `VULNERABLE!` line mentioning `gun`,
+`cowlib`, `GHSA-w4f7-4cxr-rv3c`, or `EEF-CVE-2026-43966`.** This has been
+adjudicated repeatedly by many sessions — local Claude instances, and every harness
+implementer / reviewer / auditor that ran `mix deps.get` in a fresh worktree. Each one
+found the same unbudgeted alarm and redid the same analysis. **The verdict is below.
+Cite it; don't re-derive it.**
+
+**Where the noise comes from — two independent pipelines, don't confuse them:**
+
+| Source | Reports | Silenced by |
+|---|---|---|
+| **Hex core**, during `mix deps.get` / `deps.update` / `hex.audit` | OSV incl. the EEF-CVE program | `mix hex.config ignore_advisories "<ids>"` (global, `~/.hex`) or `HEX_IGNORE_ADVISORIES` (comma-separated env var, settable per dispatch) |
+| **`mix_audit`**, during `mix deps.audit` | mirego's GHSA mirror | per-repo `.mix_audit_ignore` (the marketplace hook reads it via `--ignore-file`) |
+
+Removing `mix_audit` does **not** silence the `mix deps.get` output — that is Hex, and
+every fresh harness worktree runs `deps.get`. That is precisely why every dispatched
+agent sees it.
+
+**Every cowlib EEF-CVE is fixed upstream — bump, never ignore.** cowlib 2.22.0 fixes the
+last two (OSV, verified 2026-11-25). The global Hex ignore list is empty again
+(`ignore_advisories` removed from `~/.hex/hex.config` 2026-11-25). If one of these ids
+appears, the repo locks an older cowlib: `mix deps.update cowlib gun` (and `cowboy` where
+present — cowboy 2.21.0 fixes HIGH `EEF-CVE-2026-115701`).
+
+| Advisory | Function | Fixed in (OSV range) | Removed from ignore list |
+|---|---|---|---|
+| `EEF-CVE-2026-43971` | `cow_link:link/1` | cowlib 2.20.0 (`>= 2.9.0 < 2.20.0`) | 2026-09-24 |
+| `EEF-CVE-2026-43969` | `cow_cookie:cookie/1` | cowlib 2.21.0 (`>= 2.9.0 < 2.21.0`) | 2026-10-31 |
+| `EEF-CVE-2026-43966` (alias `GHSA-w4f7-4cxr-rv3c`) | `cow_http_struct_hd:escape_string/2` | cowlib 2.22.0 (`>= 2.9.0 < 2.22.0`) | 2026-11-25 |
+| `EEF-CVE-2026-113431` (HIGH) | `cow_http2_machine:headers_decode/4` | cowlib 2.22.0 (`>= 2.7.0 < 2.22.0`) | 2026-11-25 (never globally ignored) |
+
+The former reachability verdict (gun as an HTTP/1.1-only WebSocket client never calls the
+struct-header serializers or `cow_http2_machine`) is history; it applied only while no
+fixed cowlib existed. Do not resurrect it as a reason to ignore instead of bumping.
+
+**The separate `gun` line from `mix deps.audit` is a mirror bug, still open.** gun's real
+vulnerable range for `GHSA-w4f7-4cxr-rv3c` is `< 2.4.0`. The mirego importer groups by
+`ghsaId` alone, collapsing a two-package advisory into `packages/gun/GHSA-w4f7-4cxr-rv3c.yml`
+carrying **cowboy's** `< 2.16.0` range as well, so every real gun release (latest 2.8.0)
+matches a range that was never gun's. There is no gun 2.16.x. Filed as
+**`mirego/elixir-security-advisories#8`** (issue) and **#9** (PR), both still open as of
+2026-11-25 with the mirror at upstream tip. Repos suppress exactly that one id via
+`.mix_audit_ignore`; remove it once the mirror splits the advisory. This is a `mix_audit`
+(mirego) finding only — Hex/OSV does not report it.
+
+**🚨 `bandit` is NOT in this adjudication — it has a real fix.** `EEF-CVE-2026-74836`
+(HIGH) and `EEF-CVE-2026-75484` on bandit 1.12.4 are genuine; **1.12.5 (2026-08-20) is
+the fix**. Bump the dependency; never add a bandit id to an ignore list. Blanket-ignoring
+"all the CVE noise" buries a HIGH — suppress **per id**, only after a reachability
+argument has been made for that specific id and no fixed release exists.
+
+**cowlib in the lock (2026-11-25):** 2.22.0 in `mpp`, `onchain-stack`, `tapakly`,
+`trading_dashboard`, `zen_websocket`. Older (will report 43966 and 113431 on `deps.get`
+until bumped): `bourse`, `zen_mm` (2.21), `aave_sim`, `bourse_trading`, `zen_macro`,
+`zen_quant` (2.20), and several dormant repos below that. Suppression of the gun mirror bug
+is inconsistent: most carry `.mix_audit_ignore`, bourse uses an `--ignore-advisory-ids`
+alias in `mix.exs`. Standardize on `.mix_audit_ignore` when you touch one.
+
+**tapakly is the exception on the Hex side — global ignores do not reach its gate.**
+`mix tapakly.deps.audit` runs `hex.audit` in a throwaway project with a fresh `HEX_HOME`
+and empty `HEX_IGNORE_*`, so `mix hex.config ignore_advisories` and the env var have no
+effect there. Its only suppression is the committed `.hex_audit_adjudications.json`: one
+entry per advisory id + package + exact locked version, with `reason` and `remove_when`.
+The gate fails when an id is reported for a locked package the file does not name, or
+when a named package no longer carries it at that version (bump / fix / withdrawal) —
+so a stale entry re-reds the gate instead of silently lingering. Edit that file, not the
+global config, when tapakly's gate reports an adjudicated id.
+
+## ADJUDICATED: assent `EEF-CVE-2026-117656` — not reachable in password-only apps
+
+`EEF-CVE-2026-117656` (CRITICAL; aliases `CVE-2026-117656`, `GHSA-9fr5-g44g-9526`):
+`Assent.Strategy.Apple.callback/2` merges the client-controlled `user` callback parameter
+over the verified ID-token claims (Sign in with Apple). Affected `>= 0.1.25 < 0.3.2`;
+fixed in **assent 0.3.2** (2026-10-28). <https://osv.dev/vulnerability/EEF-CVE-2026-117656>
+
+assent arrives transitively through `ash_authentication`, and **ash_authentication 4.15.1
+pins assent `> 0.2.0 and < 0.3.0`**, so the fix is not resolvable (verified 2026-11-07).
+The vulnerable code runs only behind an Apple strategy. **Verdict for a repo whose
+AshAuthentication config has only the `password` strategy and no direct Assent call
+(tapakly, `lib/tapakly/accounts/user.ex`): not reachable.** Do not `override:` assent to
+0.3.x under 4.15.1.
+
+**Invalidated when:** the repo adds any `apple` / `oauth2` / `oidc` (or other Assent-backed)
+strategy — then the finding is real. **Remove when** an ash_authentication release accepts
+assent `>= 0.3.2`: bump both and delete the adjudication entry.
+
+**The meta-lesson this section encodes:** the analysis had in fact been done correctly —
+it lived in `zen_websocket/mix.exs` and `.mix_audit_ignore`, where no other repo's agent
+ever looks. A verdict that isn't written where the *next* agent reads it gets re-derived
+forever. Adjudicate once, then put it in `CLAUDE.md` (which flows into `AGENTS.md` for
+the cross-family reviewers) — not only in the repo that happened to notice.
+
+## Suppressing Sobelow False Positives — Annotation for Source, `.sobelow-skips` for Config
+
+Two mechanisms, both honored by `mix sobelow --skip` (sobelow 0.18, verified on tapakly
+2026-11-07):
+
+- **Source findings → inline annotation.** `# sobelow_skip ["Check.Module"]` immediately
+  above the `def`/`defp`, after any `@doc`/`@spec`, with the trust-boundary reason beside
+  it. It moves with the function, so line shifts don't re-red it. (An older note here
+  claimed inline comments were ignored, from a 2026-06 hook run; that does not hold for
+  `--skip` on sobelow 0.18.)
+- **Findings with no function to annotate (e.g. `Config.Secrets` in `config/*.exs`) →
+  `.sobelow-skips`**, lines of `FindingType,file:line,HASH`. Commit it with the code.
+
+Before suppressing either way, confirm the finding is a genuine false positive (path is
+operator/CLI-derived or a fixed dir + content hash, never untrusted/web input). Real
+traversal risk → fix the code.
+
+**Line shifts INVALIDATE `.sobelow-skips` entries** — the line number feeds the hash, so
+inserting or deleting lines above a skipped finding re-reds the gate.
+
+**🚨 `--mark-skip-all` ignores inline annotations — it marks EVERY finding.** Observed
+tapakly 2026-11-07: `rm .sobelow-skips && mix sobelow --mark-skip-all` wrote 86 entries,
+including every annotated source finding — a wholesale suppression that would survive
+annotation removal. It also never prunes stale entries. So never commit its raw output.
+Regenerate like this: run `mix sobelow --skip --format compact` to see what is actually
+outstanding, then `--mark-skip-all` into the file and **cut it down to exactly the
+intended entries** (e.g. `grep '^Config.Secrets: '`), verify zero findings with
+`mix sobelow --skip --exit low`, and review the diff before committing.
+
+Pairs with `critical-rules.md` § FIX HOOK-FLAGGED ISSUES: suppression IS the fix for a
+documented false positive — but via the file, not a comment the hook ignores.
 
 
 <!--
