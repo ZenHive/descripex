@@ -130,14 +130,14 @@ defmodule Descripex.MixProject do
       # frozen advisory DB still reports green. Prove freshness before auditing.
       # This repo's `deps.audit` reports clean — no ignore file needed.
       "advisory.fresh": [
-        "cmd ~/_DATA/code/onchain-stack/bin/advisory-freshness.sh"
+        "cmd /src/ZenHive/onchain-stack/bin/advisory-freshness.sh"
       ],
       # Fails when AGENTS.md has drifted from CLAUDE.md. Compares rendered
       # output, not mtimes, so drift in a transitive @-import is caught too.
       # AGENTS.md is what the cross-family (codex/cursor/grok) reviewers read;
       # a stale render makes them gate against rules that already changed.
       "agents.check": [
-        "cmd ~/_DATA/code/claude-marketplace/scripts/sync-agents-md.sh --check"
+        "cmd /src/ZenHive/claude-marketplace/scripts/sync-agents-md.sh --check"
       ]
     ]
   end
