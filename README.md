@@ -74,6 +74,12 @@ Descripex validates declarations at compile time:
 - Declared param names must match actual function argument names by position
 - Mismatches raise `CompileError` before your code ever runs
 
+## DSL and Macro-Generated Functions (e.g. Ash)
+
+`api()` targets explicit `def` functions written directly in a module body. It does not introspect DSL-declared actions or macro-generated functions (such as Ash actions or Spark `code_interface` definitions), because `@doc` attachment and compile-time parameter validation rely on literal `def` definitions in the module.
+
+In an Ash application, annotate plain facade/service modules or hand-written `def` wrappers around Ash calls — or use [ash_ai](https://hexdocs.pm/ash_ai) to generate schemas and MCP tools directly from Ash resources and actions.
+
 ## ExDoc Compatibility
 
 Descripex automatically escapes `{` and `}` in description strings when generating `@doc` text. This prevents ExDoc's Earmark parser from misinterpreting Elixir-style return types (e.g., `{:ok, %{current, history}}`) as [Inline Attribute Lists](https://hexdocs.pm/earmark_parser/EarmarkParser.html).
