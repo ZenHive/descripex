@@ -1124,7 +1124,7 @@
       "id": 40,
       "phase": 11,
       "bundle": "v1-1-0-parity",
-      "status": "pending",
+      "status": "done",
       "title": "Unify api/3 schema: preprocessing with @spec conversion and fix spec edge cases",
       "scores": {
         "d": 5,
@@ -1156,16 +1156,23 @@
         "test/descripex_test.exs",
         "test/support/fixtures.ex"
       ],
+      "shipped_in": "16679c16286c225ad0f8cba9386d56989200eaca",
       "body": "Unify compile-time `api/3` `schema:` conversion with runtime `@spec` enrichment, fix `@spec` edge cases, and replace the false-green unconvertible-spec test. Shipped in v1.1.0 because widening previously typeless params to typed JSON Schemas is classified as a minor change in `README.md`'s API Stability contract.\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nProblems verified in `lib/descripex.ex` and `test/descripex_test.exs`:\n1. **`api/3` `schema:` parity & raw JSON Schema pass-through:** `preprocess_schemas/1` calls bare `JSONSpec.convert/1` instead of Descripex's own `normalize_type_ast/1` + `convert_type/1` pipeline, crashing at compile time on unions (`integer() | String.t()`), `module()`, `nonempty_list(T)`, and raw JSON Schema map literals (`%{\"type\" => \"string\", \"format\" => \"uuid\"}`). Route `api/3` `schema:` through the same type-conversion pipeline (raising a clear `CompileError` on unconvertible type ASTs) and pass through string-keyed map literals as raw JSON Schema maps so `typeless_params/1`'s documented escape hatch actually works.\n2. **`api/3` <-> `emit_api/3` catch-22:** Partially dynamic `opts` (e.g., `api(:foo, \"Foo\", params: @shared_params)`) crash `preprocess_schemas/1` with `Protocol.UndefinedError`, while `emit_api/3` rejects them because `Keyword.keyword?(opts)` is true. Guard `preprocess_schemas/1` cleanly so non-list `opts` raises an `ArgumentError` pointing to `emit_api/3` and variable sub-values (`params: @p`, `details: var`) pass through without crashing.\n3. **`@spec` enrichment edge cases:** Support named spec args (`@spec add(a :: number(), b :: number())`), `when`-bounded type variables (`when x: String.t()` with cycle protection), and overloaded `@spec`s (combine clauses per position or skip conservatively rather than silently taking only `[spec_ast | _]`, and join all clauses in `format_spec/3`). Classify `T | term()` / `T | any()` as `:no_type_info` instead of `:unconvertible`. Simplify `opt_type_to_ast/1` and add `:non_neg_integer`, `:neg_integer`, and `:binary`.\n4. **Preserve `:exchange_data` schemas (comment fix only):** Do NOT strip `@spec`-derived schemas from `kind: :exchange_data` params (would regress typed MCP properties promised by `README.md`); update the stale comment on `fill_param_schemas_from_spec/2` to match actual behavior.\n5. **Fix false-green regression test & coverage gaps:** Move `SchemaUnconvertible` out of `Code.compile_string/1` (`test/descripex_test.exs:1325-1354`, which has no BEAM spec chunk and never calls `__api__/0`) into an on-disk fixture in `test/support/fixtures.ex` and assert on `__api__(:store)` + `Descripex.typeless_params([SchemaUnconvertible])` (`reason: :unconvertible`) so `CaseClauseError`/`FunctionClauseError` rescue paths are genuinely tested. Add targeted tests for `typeless_params/1` exclusions (`:exchange_data`, explicit `schema:`), all supported/unsupported opt types, multi-member nullable unions, unions with unconvertible members, and `list(atom() | String.t())`.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Unified api/3 schema: preprocessing with normalize_type_ast/1 + convert_type/1 (preserving schema: %{} empty-map parity and schema: nil tolerance), added raw non-empty string-keyed JSON Schema map pass-through, guarded partially dynamic api/3 opts, handled named spec args, when-bounded and unbounded (when x: var) type variables, overloaded @specs, T | term()/any() -> :no_type_info, :non_neg_integer/:neg_integer/:binary opt types, removed dead FunctionClauseError rescue, and replaced SchemaUnconvertible with an on-disk compiled fixture in test/support/fixtures.ex.",
+      "delivered_by": "codex",
+      "verified": true,
+      "verified_by": "claude",
+      "verification_ref": "herdr-orchestrate:rev-t40",
       "cross_repo": []
     },
     {
       "id": 41,
       "phase": 11,
       "bundle": "v1-1-0-parity",
-      "status": "pending",
+      "status": "done",
       "title": "Add opt-in MCP-safe tool name sanitization and collision warnings",
       "scores": {
         "d": 3,
@@ -1196,16 +1203,23 @@
         "README.md",
         "CONSUMING.md"
       ],
+      "shipped_in": "c54de9b8b09c77dccb4c9050244d1864d0229283",
       "body": "Open decisions (answer and fold in before dispatch):\n1. Opt-in option name & character mapping for MCP-safe tool names: recommended `sanitize_names: true` on `Descripex.MCP.tools/2` mapping `!` -> `_bang`, `?` -> `_q` (avoiding `fetch` vs `fetch!` collisions), restricting characters to `[a-zA-Z0-9_-]` (omitting `.` for strict LLM clients), and capping length at 128 chars. Default MUST remain unsanitized in 1.x because `harness` reverse-maps tool names back to Elixir function names (new default deferred to 2.0).\n2. Duplicate tool-name handling in 1.1: recommended `IO.warn/1` by default (hinting `name_style: :full`), with optional `on_collision: :raise` (making `:raise` the default deferred to 2.0).\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nBlast radius: MCP tool naming contract across MCP servers and `harness`.\n\nProblems verified in `lib/descripex/mcp.ex:41-70`:\n1. Elixir bang (`imbalance!`) and predicate (`valid?`) function names emit raw `!`/`?` characters in MCP tool names, which strict MCP clients / LLM APIs reject (MCP tool name spec recommends `[A-Za-z0-9_.-]{1,128}`, strict providers require `[a-zA-Z0-9_-]{1,128}`). Names longer than 128 chars (possible with `name_style: :full`) are also unchecked.\n2. Passing colliding modules (e.g., `[V1.Funding, V2.Funding]` with default `name_style: :short`) silently emits duplicate tool names in the returned list.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Added opt-in sanitize_names: true (! -> _bang, ? -> _q, [a-zA-Z0-9_-]{1,128} with deterministic salted 64-bit :erlang.phash2/2 overflow suffix) and on_collision: :warn | :raise (default :warn hinting name_style: :full) to Descripex.MCP.tools/2 while keeping default v1.0.x tool names unchanged; updated mcp.ex docs/@spec, README.md (incl. API Stability), CONSUMING.md, and tests.",
+      "delivered_by": "claude",
+      "verified": true,
+      "verified_by": "codex",
+      "verification_ref": "herdr-orchestrate:rev-t41",
       "cross_repo": []
     },
     {
       "id": 42,
       "phase": 11,
       "bundle": "v1-1-0-parity",
-      "status": "pending",
+      "status": "done",
       "title": "Warn on compile-time param validation bypasses and same-arity duplicate api() declarations",
       "scores": {
         "d": 2,
@@ -1235,9 +1249,16 @@
         "lib/descripex.ex",
         "test/descripex_test.exs"
       ],
+      "shipped_in": "d00ccf67025d15cca31d1c08cb0b6b75da98f4d2",
       "body": "Tighten compile-time parameter validation and same-arity duplicate `api()` detection as non-breaking `IO.warn` diagnostics in v1.1.0 (eligible for promotion to `CompileError` in v2.0.0).\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nWhy warnings in 1.1 (not CompileError): a static scan across 324 modules (1,514 `api()` declarations) in `mpp`, `onchain`, and `zen_websocket` found 12 existing declarations that stricter validation would flag. Shipping as `IO.warn` in 1.1 surfaces every mismatch with exact file/line without breaking existing 1.x builds.\n\nProblems verified in `lib/descripex.ex:969-1036`:\n1. **Multi-clause `:_pattern` bypass:** `validate_param_match!/4` returns `:ok` whenever `:_pattern in names_at_idx`, so any multi-clause function with one pattern-matched or underscored clause (`def f([])` + `def f(items)`) silently accepts bogus param names. Only treat `:_pattern` as wildcard when NO clause supplies an explicit name at that index.\n2. **Destructured alias bypass:** `def handle(%{id: id} = user)` falls through `_ -> :_pattern` instead of extracting `:user` from `{:=, _, [lhs, rhs]}`.\n3. **Default-argument synthetic clauses:** Filter compiler-generated `:elixir_def` clauses (preventing `:x0` leaks) and remove the dead `{:\\, ...}` branch in `extract_clause_param_names/1`.\n4. **Same-arity duplicate `api()` declarations:** Emit an `IO.warn` with file/line when two `api()` declarations target the exact same `{name, arity}`. Distinct-arity declarations of the same function name (bound accurately in Task 37) MUST NOT warn.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Added non-breaking compile-time IO.warn diagnostics (with exact file and api() line) for multi-clause :_pattern param mismatches, recursive destructured = aliases, and same-arity duplicate api() declarations while keeping distinct-arity declarations and bodiless default-arg heads silent; removed dead {:\\\\, ...} branch and added CaptureIO regression tests scoped to diagnostics.ex.",
+      "delivered_by": "codex",
+      "verified": true,
+      "verified_by": "claude",
+      "verification_ref": "herdr-orchestrate:rev-t42",
       "cross_repo": []
     }
   ]

@@ -773,7 +773,7 @@ shipped_in = "7a5e65a2dbdf445df881229c7ca59e47b7f7b438"
 id = 40
 phase = 11
 bundle = "v1-1-0-parity"
-status = "pending"
+status = "done"
 title = "Unify api/3 schema: preprocessing with @spec conversion and fix spec edge cases"
 scores = { d = 5, b = 7, u = 6 }
 depends_on = [37]
@@ -793,14 +793,21 @@ Problems verified in `lib/descripex.ex` and `test/descripex_test.exs`:
 4. **Preserve `:exchange_data` schemas (comment fix only):** Do NOT strip `@spec`-derived schemas from `kind: :exchange_data` params (would regress typed MCP properties promised by `README.md`); update the stale comment on `fill_param_schemas_from_spec/2` to match actual behavior.
 5. **Fix false-green regression test & coverage gaps:** Move `SchemaUnconvertible` out of `Code.compile_string/1` (`test/descripex_test.exs:1325-1354`, which has no BEAM spec chunk and never calls `__api__/0`) into an on-disk fixture in `test/support/fixtures.ex` and assert on `__api__(:store)` + `Descripex.typeless_params([SchemaUnconvertible])` (`reason: :unconvertible`) so `CaseClauseError`/`FunctionClauseError` rescue paths are genuinely tested. Add targeted tests for `typeless_params/1` exclusions (`:exchange_data`, explicit `schema:`), all supported/unsupported opt types, multi-member nullable unions, unions with unconvertible members, and `list(atom() | String.t())`.
 """
+implemented = "Unified api/3 schema: preprocessing with normalize_type_ast/1 + convert_type/1 (preserving schema: %{} empty-map parity and schema: nil tolerance), added raw non-empty string-keyed JSON Schema map pass-through, guarded partially dynamic api/3 opts, handled named spec args, when-bounded and unbounded (when x: var) type variables, overloaded @specs, T | term()/any() -> :no_type_info, :non_neg_integer/:neg_integer/:binary opt types, removed dead FunctionClauseError rescue, and replaced SchemaUnconvertible with an on-disk compiled fixture in test/support/fixtures.ex."
+delivered_by = "codex"
+verified = true
+verified_by = "claude"
+verification_ref = "herdr-orchestrate:rev-t40"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "16679c16286c225ad0f8cba9386d56989200eaca"
 
 [[task]]
 id = 41
 phase = 11
 bundle = "v1-1-0-parity"
-status = "pending"
+status = "done"
 title = "Add opt-in MCP-safe tool name sanitization and collision warnings"
 scores = { d = 3, b = 6, u = 6 }
 depends_on = [39]
@@ -821,14 +828,21 @@ Problems verified in `lib/descripex/mcp.ex:41-70`:
 1. Elixir bang (`imbalance!`) and predicate (`valid?`) function names emit raw `!`/`?` characters in MCP tool names, which strict MCP clients / LLM APIs reject (MCP tool name spec recommends `[A-Za-z0-9_.-]{1,128}`, strict providers require `[a-zA-Z0-9_-]{1,128}`). Names longer than 128 chars (possible with `name_style: :full`) are also unchecked.
 2. Passing colliding modules (e.g., `[V1.Funding, V2.Funding]` with default `name_style: :short`) silently emits duplicate tool names in the returned list.
 """
+implemented = "Added opt-in sanitize_names: true (! -> _bang, ? -> _q, [a-zA-Z0-9_-]{1,128} with deterministic salted 64-bit :erlang.phash2/2 overflow suffix) and on_collision: :warn | :raise (default :warn hinting name_style: :full) to Descripex.MCP.tools/2 while keeping default v1.0.x tool names unchanged; updated mcp.ex docs/@spec, README.md (incl. API Stability), CONSUMING.md, and tests."
+delivered_by = "claude"
+verified = true
+verified_by = "codex"
+verification_ref = "herdr-orchestrate:rev-t41"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "c54de9b8b09c77dccb4c9050244d1864d0229283"
 
 [[task]]
 id = 42
 phase = 11
 bundle = "v1-1-0-parity"
-status = "pending"
+status = "done"
 title = "Warn on compile-time param validation bypasses and same-arity duplicate api() declarations"
 scores = { d = 2, b = 5, u = 4 }
 depends_on = [40]
@@ -849,5 +863,12 @@ Problems verified in `lib/descripex.ex:969-1036`:
 3. **Default-argument synthetic clauses:** Filter compiler-generated `:elixir_def` clauses (preventing `:x0` leaks) and remove the dead `{:\, ...}` branch in `extract_clause_param_names/1`.
 4. **Same-arity duplicate `api()` declarations:** Emit an `IO.warn` with file/line when two `api()` declarations target the exact same `{name, arity}`. Distinct-arity declarations of the same function name (bound accurately in Task 37) MUST NOT warn.
 '''
+implemented = 'Added non-breaking compile-time IO.warn diagnostics (with exact file and api() line) for multi-clause :_pattern param mismatches, recursive destructured = aliases, and same-arity duplicate api() declarations while keeping distinct-arity declarations and bodiless default-arg heads silent; removed dead {:\\, ...} branch and added CaptureIO regression tests scoped to diagnostics.ex.'
+delivered_by = "codex"
+verified = true
+verified_by = "claude"
+verification_ref = "herdr-orchestrate:rev-t42"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "d00ccf67025d15cca31d1c08cb0b6b75da98f4d2"

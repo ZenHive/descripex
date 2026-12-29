@@ -12,7 +12,7 @@
 
 **Last shipped:** Task 37 — Fix per-arity api() binding, declaration order, macro hygiene, and docs, Task 38 — Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest, Task 39 — Fix MCP inputSchema required order, multi-arity optionals, and opt collisions on 2026-12-29
 
-**Up next:** Task 41 — Add opt-in MCP-safe tool name sanitization and collision warnings [D:3/B:6/U:6 → Eff:2.0] 🎯
+**Up next:** none — focus phase complete or all blocked
 <!-- FOCUS:END -->
 
 ---
