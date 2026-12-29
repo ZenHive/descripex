@@ -35,6 +35,8 @@ defmodule Descripex.Describe do
 
   use Descripex
 
+  alias Descripex.Manifest
+
   # --- Level 1: Library overview ---
 
   api(:describe, "Progressive disclosure — call with 1, 2, or 3 args for increasing detail.",
@@ -66,7 +68,7 @@ defmodule Descripex.Describe do
   @spec describe([module()], module() | atom() | String.t()) :: [map()]
   def describe(modules, mod_or_short) when is_list(modules) and (is_atom(mod_or_short) or is_binary(mod_or_short)) do
     module = resolve_module(modules, mod_or_short)
-    module_functions(module)
+    Enum.map(entries(module), &summary/1)
   end
 
   # --- Level 3: Function detail ---
@@ -80,118 +82,59 @@ defmodule Descripex.Describe do
   def describe(modules, mod_or_short, func_name)
       when is_list(modules) and (is_atom(mod_or_short) or is_binary(mod_or_short)) and is_atom(func_name) do
     module = resolve_module(modules, mod_or_short)
-    function_detail(module, func_name)
+
+    case Enum.find(entries(module), &(&1.name == func_name)) do
+      nil ->
+        nil
+
+      entry ->
+        hints = entry.hints
+
+        Map.merge(summary(entry), %{
+          params: hints[:params],
+          opts: hints[:opts],
+          returns: hints[:returns],
+          returns_example: hints[:returns_example],
+          errors: hints[:errors],
+          composes_with: hints[:composes_with]
+        })
+    end
   end
 
-  # --- Level 1 helpers ---
-
+  @spec module_summary(module()) :: map()
   defp module_summary(module) do
-    Code.ensure_loaded!(module)
+    info = Manifest.documentation(module)
     annotated? = function_exported?(module, :__api__, 0)
-    {description, _meta, namespace} = extract_moduledoc(module)
-
-    function_count =
-      if annotated? do
-        length(module.__api__())
-      else
-        module |> extract_public_func_docs() |> length()
-      end
+    functions = if annotated?, do: module.__api__(), else: info.docs || []
 
     %{
       module: module,
       short_name: short_name(module),
-      namespace: namespace,
-      description: description,
-      function_count: function_count,
+      namespace: info.namespace,
+      description: info.description,
+      function_count: length(functions),
       annotated?: annotated?
     }
   end
 
-  # --- Level 2 helpers ---
-
-  defp module_functions(module) do
+  @spec entries(module()) :: [map()]
+  defp entries(module) do
     Code.ensure_loaded!(module)
 
     if function_exported?(module, :__api__, 0) do
-      Enum.map(module.__api__(), fn entry ->
-        %{
-          name: entry.name,
-          arity: entry.arity,
-          defaults: entry.defaults,
-          description: entry.hints[:description],
-          spec: entry[:spec]
-        }
-      end)
-    else
-      specs = extract_specs(module)
+      specs = Manifest.specs(module)
 
-      module
-      |> extract_public_func_docs()
-      |> Enum.map(fn {{:function, name, arity}, _line, _sigs, doc, _meta} ->
-        %{
-          name: name,
-          arity: arity,
-          defaults: 0,
-          description: extract_doc_text(doc),
-          spec: format_spec(name, arity, specs)
-        }
-      end)
+      for entry <- module.__api__() do
+        spec = Map.get(specs, {entry.name, entry.arity}, entry[:spec])
+        Map.merge(entry, %{description: entry.hints[:description], spec: spec})
+      end
+    else
+      Manifest.documented_functions(module, Manifest.documentation(module).docs)
     end
   end
 
-  # --- Level 3 helpers ---
-
-  defp function_detail(module, func_name) do
-    Code.ensure_loaded!(module)
-
-    if function_exported?(module, :__api__, 0) do
-      case module.__api__(func_name) do
-        nil ->
-          nil
-
-        entry ->
-          hints = entry.hints
-
-          %{
-            name: entry.name,
-            arity: entry.arity,
-            defaults: entry.defaults,
-            description: hints[:description],
-            spec: entry[:spec],
-            params: hints[:params],
-            opts: hints[:opts],
-            returns: hints[:returns],
-            returns_example: hints[:returns_example],
-            errors: hints[:errors],
-            composes_with: hints[:composes_with]
-          }
-      end
-    else
-      func_doc = find_func_doc(module, func_name)
-
-      case func_doc do
-        nil ->
-          nil
-
-        {{:function, name, arity}, _line, _sigs, doc, _meta} ->
-          specs = extract_specs(module)
-
-          %{
-            name: name,
-            arity: arity,
-            defaults: 0,
-            description: extract_doc_text(doc),
-            spec: format_spec(name, arity, specs),
-            params: nil,
-            opts: nil,
-            returns: nil,
-            returns_example: nil,
-            errors: nil,
-            composes_with: nil
-          }
-      end
-    end
-  end
+  @spec summary(map()) :: map()
+  defp summary(entry), do: Map.take(entry, [:name, :arity, :defaults, :description, :spec])
 
   # --- Short name resolution ---
 
@@ -231,65 +174,9 @@ defmodule Descripex.Describe do
   # first `describe/1` call).
   defp short_name(module) do
     module
-    |> Module.split()
+    |> Atom.to_string()
+    |> String.split(".")
     |> List.last()
     |> Macro.underscore()
-  end
-
-  # --- Doc extraction (duplicated from Manifest to keep strictly additive) ---
-
-  defp extract_moduledoc(module) do
-    case Code.fetch_docs(module) do
-      {:docs_v1, _, _, _, %{"en" => text}, meta, _} ->
-        {text, meta, meta[:namespace]}
-
-      {:docs_v1, _, _, _, _, meta, _} ->
-        {nil, meta, meta[:namespace]}
-
-      _ ->
-        {nil, %{}, nil}
-    end
-  end
-
-  defp extract_public_func_docs(module) do
-    case Code.fetch_docs(module) do
-      {:docs_v1, _, _, _, _, _, docs} ->
-        Enum.filter(docs, fn
-          {{:function, _, _}, _, _, :hidden, _} -> false
-          {{:function, _, _}, _, _, _, _} -> true
-          _ -> false
-        end)
-
-      _ ->
-        []
-    end
-  end
-
-  defp find_func_doc(module, func_name) do
-    module
-    |> extract_public_func_docs()
-    |> Enum.find(fn {{:function, name, _arity}, _, _, _, _} -> name == func_name end)
-  end
-
-  defp extract_doc_text(%{"en" => text}), do: String.trim(text)
-  defp extract_doc_text(_), do: nil
-
-  defp extract_specs(module) do
-    case Code.Typespec.fetch_specs(module) do
-      {:ok, specs} -> Map.new(specs)
-      _ -> %{}
-    end
-  end
-
-  defp format_spec(name, arity, specs) do
-    case Map.get(specs, {name, arity}) do
-      nil ->
-        nil
-
-      [spec_ast | _] ->
-        name
-        |> Code.Typespec.spec_to_quoted(spec_ast)
-        |> Macro.to_string()
-    end
   end
 end

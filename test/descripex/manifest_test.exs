@@ -240,4 +240,89 @@ defmodule Descripex.ManifestTest do
       assert multiply.hints == %{}
     end
   end
+
+  defmodule InMemory do
+    @moduledoc false
+    use Descripex
+
+    api(:rate, "Read a rate.",
+      params: [options: [kind: :value, description: "Options", default: [mode: :fast]]],
+      returns_example: {:ok, %{apr: 10.95}}
+    )
+
+    def rate(options \\ [mode: :fast]), do: options
+
+    api(:details, "Read details.", returns_example: [window: 1..3, date: ~D[2025-01-01]])
+    def details, do: [window: 1..3, date: ~D[2025-01-01]]
+  end
+
+  defmodule Custom do
+    @moduledoc false
+    def __api__ do
+      [
+        %{
+          name: :custom,
+          arity: 0,
+          defaults: 0,
+          hints: %{
+            errors: [{:custom, 42, :fatal}, %{reason: {:bad, 1}}],
+            returns_example: %{{:index, 0} => [<<255>>, self(), [1 | 2]]}
+          }
+        }
+      ]
+    end
+  end
+
+  test "in-memory declarations preserve defaults and normalize nested hints with both encoders" do
+    assert {:error, :module_not_found} = Code.fetch_docs(InMemory)
+    manifest = Descripex.Manifest.build([InMemory, Custom])
+
+    for encoder <- [JSON, Jason] do
+      [mod, custom] = JSON.decode!(encoder.encode!(manifest))["modules"]
+      assert length(mod["functions"]) == 2
+      rate = Enum.find(mod["functions"], &(&1["name"] == "rate"))
+      assert rate["arity"] == 1
+      assert rate["defaults"] == 1
+      assert rate["description"] == "Read a rate."
+      assert rate["signature"] == nil
+      assert rate["hints"]["returns_example"] == ["ok", %{"apr" => 10.95}]
+      assert rate["hints"]["params"]["options"]["default"] == %{"mode" => "fast"}
+      details = Enum.find(mod["functions"], &(&1["name"] == "details"))
+      assert details["hints"]["returns_example"] == %{"window" => "1..3", "date" => "2025-01-01"}
+      hints = hd(custom["functions"])["hints"]
+      assert hints["errors"] == [["custom", 42, "fatal"], %{"reason" => ["bad", 1]}]
+      assert hints["returns_example"][inspect({:index, 0})] == [inspect(<<255>>), inspect(self()), inspect([1 | 2])]
+    end
+  end
+
+  @tag tmp_dir: true
+  test "stripped BEAMs retain every declaration", %{tmp_dir: dir} do
+    [{module, beam}] =
+      Code.compile_string("""
+      defmodule Descripex.ManifestTest.Stripped do
+        use Descripex
+        api(:one, "One.")
+        def one, do: 1
+        api(:two, "Two.")
+        def two, do: 2
+      end
+      """)
+
+    :code.delete(module)
+    :code.purge(module)
+
+    on_exit(fn ->
+      Code.delete_path(dir)
+      :code.delete(module)
+      :code.purge(module)
+    end)
+
+    {:ok, {^module, stripped}} = :beam_lib.strip(beam)
+    path = Path.join(dir, "#{module}.beam")
+    File.write!(path, stripped)
+    Code.prepend_path(dir)
+    assert {:error, :chunk_not_found} = Code.fetch_docs(module)
+    assert [%{functions: functions}] = Descripex.Manifest.build([module]).modules
+    assert Enum.sort(Enum.map(functions, &{&1.name, &1.description})) == [{"one", "One."}, {"two", "Two."}]
+  end
 end

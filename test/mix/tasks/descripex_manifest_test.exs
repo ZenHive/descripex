@@ -1,14 +1,25 @@
 defmodule Mix.Tasks.Descripex.ManifestTest do
-  use ExUnit.Case, async: true
+  use ExUnit.Case, async: false
 
   alias Mix.Tasks.Descripex.Manifest
 
-  @output_dir System.tmp_dir!()
+  @moduletag tmp_dir: true
 
-  setup do
-    output = Path.join(@output_dir, "test_manifest_#{System.unique_integer([:positive])}.json")
-    on_exit(fn -> File.rm(output) end)
-    {:ok, output: output}
+  setup %{tmp_dir: dir} do
+    original = Application.fetch_env(:descripex, :manifest_modules)
+    shell = Mix.shell()
+    Mix.shell(Mix.Shell.Process)
+
+    on_exit(fn ->
+      Mix.shell(shell)
+
+      case original do
+        {:ok, modules} -> Application.put_env(:descripex, :manifest_modules, modules)
+        :error -> Application.delete_env(:descripex, :manifest_modules)
+      end
+    end)
+
+    {:ok, output: Path.join(dir, "priv/manifest.json")}
   end
 
   describe "run/1 with explicit modules" do
@@ -19,7 +30,7 @@ defmodule Mix.Tasks.Descripex.ManifestTest do
         output
       ])
 
-      assert File.exists?(output)
+      assert_received {:mix_shell, :info, ["Wrote manifest to " <> ^output]}
       manifest = output |> File.read!() |> Jason.decode!()
       assert manifest["version"] == "1.0"
       assert is_binary(manifest["generated_at"])
@@ -56,6 +67,36 @@ defmodule Mix.Tasks.Descripex.ManifestTest do
       assert {:ok, _} = Jason.decode(json)
     end
 
+    test "--pretty without Jason loads runtime config and writes compact JSON", %{tmp_dir: dir, output: output} do
+      File.write!(Path.join(dir, "mix.exs"), """
+      defmodule Export.MixProject do
+        use Mix.Project
+        def project, do: [app: :export_fixture, prune_code_paths: false, version: "0.1.0"]
+      end
+      """)
+
+      File.mkdir_p!(Path.join(dir, "config"))
+
+      File.write!(Path.join(dir, "config/runtime.exs"), """
+      import Config
+      config :descripex, manifest_modules: [String]
+      """)
+
+      {log, status} =
+        System.cmd(
+          "elixir",
+          ["-pa", Mix.Project.compile_path(), "-S", "mix", "descripex.manifest", "--pretty", "-o", output],
+          cd: dir,
+          stderr_to_stdout: true
+        )
+
+      assert status == 0, log
+      assert log =~ "writing compact JSON"
+      json = File.read!(output)
+      refute json =~ "\n"
+      assert [%{"module" => "String"}] = JSON.decode!(json)["modules"]
+    end
+
     test "compact JSON by default (no --pretty)", %{output: output} do
       Manifest.run([
         "Descripex.Manifest",
@@ -82,6 +123,7 @@ defmodule Mix.Tasks.Descripex.ManifestTest do
       assert manifest["modules"] != []
 
       module_names = Enum.map(manifest["modules"], & &1["module"])
+      assert module_names == Enum.sort(module_names)
       assert "Descripex.Manifest" in module_names
       assert "Descripex.Describe" in module_names
     end
@@ -113,8 +155,6 @@ defmodule Mix.Tasks.Descripex.ManifestTest do
     test "reads from :descripex, :manifest_modules config", %{output: output} do
       Application.put_env(:descripex, :manifest_modules, [Descripex.Manifest])
 
-      on_exit(fn -> Application.delete_env(:descripex, :manifest_modules) end)
-
       Manifest.run(["--output", output])
 
       manifest = output |> File.read!() |> Jason.decode!()
@@ -124,6 +164,25 @@ defmodule Mix.Tasks.Descripex.ManifestTest do
   end
 
   describe "run/1 error cases" do
+    test "rejects existing non-application atoms" do
+      assert_raise Mix.Error, ~r/Unknown application :ok/, fn -> Manifest.run(["--app", "ok"]) end
+    end
+
+    test "rejects invalid options and unknown modules" do
+      assert_raise Mix.Error, ~r/--unknown/, fn -> Manifest.run(["--unknown"]) end
+      assert_raise Mix.Error, ~r/Unknown module Missing.Example/, fn -> Manifest.run(["Missing.Example"]) end
+    end
+
+    test "reports write failures", %{tmp_dir: dir} do
+      assert_raise Mix.Error, ~r/could not write/, fn -> Manifest.run(["Descripex.Manifest", "-o", dir]) end
+    end
+
+    test "rejects empty configured modules", %{output: output} do
+      Application.put_env(:descripex, :manifest_modules, [])
+      assert_raise Mix.Error, ~r/No modules specified/, fn -> Manifest.run(["-o", output]) end
+      refute File.exists?(output)
+    end
+
     test "raises when no modules specified and no config" do
       Application.delete_env(:descripex, :manifest_modules)
 

@@ -31,123 +31,144 @@ defmodule Descripex.Manifest do
     }
   end
 
-  # --- Private helpers ---
-
+  @spec build_module(module()) :: map()
   defp build_module(module) do
-    Code.ensure_loaded!(module)
+    %{description: description, namespace: namespace, docs: docs} = documentation(module)
+    entries = if function_exported?(module, :__api__, 0), do: module.__api__(), else: []
 
-    {moduledoc_text, moduledoc_meta} = extract_moduledoc(module)
-    func_docs = extract_func_docs(module)
-    specs = extract_specs(module)
-    api_hints = extract_api_hints(module)
+    functions =
+      if is_nil(docs) do
+        Enum.map(entries, &api_function/1)
+      else
+        hints = Map.new(entries, &{&1.name, &1.hints})
+
+        for function <- documented_functions(module, docs) do
+          %{function | hints: Map.get(hints, function.name, function.hints)}
+        end
+      end
 
     %{
       module: inspect(module),
-      namespace: moduledoc_meta[:namespace],
-      description: moduledoc_text,
-      functions: build_functions(func_docs, specs, api_hints)
+      namespace: namespace,
+      description: description,
+      functions: Enum.map(functions, &manifest_function/1)
     }
   end
 
-  defp extract_moduledoc(module) do
+  @spec manifest_function(map()) :: map()
+  defp manifest_function(function) do
+    %{function | name: Atom.to_string(function.name), hints: normalize_hints(function.hints)}
+  end
+
+  @spec api_function(map()) :: map()
+  defp api_function(entry) do
+    %{
+      name: entry.name,
+      arity: entry.arity,
+      defaults: entry.defaults,
+      signature: nil,
+      description: entry.hints[:description],
+      spec: entry[:spec],
+      hints: entry.hints
+    }
+  end
+
+  @doc false
+  @spec documentation(module()) :: map()
+  def documentation(module) do
+    Code.ensure_loaded!(module)
+
     case Code.fetch_docs(module) do
-      {:docs_v1, _, _, _, moduledoc, moduledoc_meta, _} ->
-        text =
-          case moduledoc do
-            %{"en" => text} -> text
-            _ -> nil
-          end
+      {:docs_v1, _, _, _, doc, meta, entries} ->
+        docs = for {{:function, _, _}, _, _, visibility, _} = entry <- entries, visibility != :hidden, do: entry
+        %{description: doc_text(doc), namespace: meta[:namespace], docs: docs}
 
-        {text, moduledoc_meta}
-
-      _ ->
-        {nil, %{}}
+      {:error, _} ->
+        %{description: nil, namespace: nil, docs: nil}
     end
   end
 
-  defp extract_func_docs(module) do
-    case Code.fetch_docs(module) do
-      {:docs_v1, _, _, _, _, _, docs} ->
-        Enum.filter(docs, fn
-          {{:function, _, _}, _, _, _, _} -> true
-          _ -> false
+  @doc false
+  @spec documented_functions(module(), list() | nil) :: [map()]
+  def documented_functions(_module, nil), do: []
+
+  def documented_functions(module, docs) do
+    specs = specs(module)
+
+    for {{:function, name, arity}, _, signatures, doc, meta} <- docs do
+      %{
+        name: name,
+        arity: arity,
+        defaults: Map.get(meta, :defaults, 0),
+        signature: List.first(signatures),
+        description: doc_text(doc),
+        spec: specs[{name, arity}],
+        hints: Map.get(meta, :hints, %{})
+      }
+    end
+  end
+
+  @doc false
+  @spec specs(module()) :: map()
+  def specs(module) do
+    case Code.Typespec.fetch_specs(module) do
+      {:ok, specs} ->
+        Map.new(specs, fn {{name, _} = key, clauses} ->
+          {key, Enum.map_join(clauses, "\n", &Macro.to_string(Code.Typespec.spec_to_quoted(name, &1)))}
         end)
 
-      _ ->
-        []
+      :error ->
+        %{}
     end
   end
 
-  defp extract_specs(module) do
-    case Code.Typespec.fetch_specs(module) do
-      {:ok, specs} -> Map.new(specs)
-      _ -> %{}
-    end
+  @spec doc_text(term()) :: String.t() | nil
+  defp doc_text(%{"en" => text}) when is_binary(text), do: String.trim(text)
+  defp doc_text(_), do: nil
+
+  @spec normalize_hints(map()) :: map()
+  defp normalize_hints(%{errors: errors} = hints) when is_list(errors) do
+    normalize(%{hints | errors: Enum.map(errors, &normalize_error/1)})
   end
 
-  # Builds a lookup map of %{func_name_atom => hints} from __api__/0 when available.
-  # This is the authoritative source for hints, ensuring all arities of a multi-arity
-  # function get hints (not just the first arity where @doc hints: lands).
-  defp extract_api_hints(module) do
-    if function_exported?(module, :__api__, 0) do
-      Map.new(module.__api__(), fn entry -> {entry.name, entry.hints} end)
-    else
-      %{}
-    end
-  end
+  defp normalize_hints(hints), do: normalize(hints)
 
-  defp build_functions(func_docs, specs, api_hints) do
-    func_docs
-    |> Enum.reject(fn {_, _, _, doc, _} -> doc == :hidden end)
-    |> Enum.map(fn {{:function, name, arity}, _line, signatures, doc, metadata} ->
-      spec_str = format_spec(name, arity, specs)
-
-      hints =
-        api_hints
-        |> Map.get(name, Map.get(metadata, :hints, %{}))
-        |> normalize_hints()
-
-      %{
-        name: Atom.to_string(name),
-        arity: arity,
-        defaults: Map.get(metadata, :defaults, 0),
-        signature: List.first(signatures),
-        description: extract_doc_text(doc),
-        spec: spec_str,
-        hints: hints
-      }
-    end)
-  end
-
-  # Normalizes hints for JSON serialization — converts atom/tuple errors to maps
-  defp normalize_hints(hints) when hints == %{}, do: %{}
-
-  defp normalize_hints(hints) do
-    case Map.get(hints, :errors) do
-      nil -> hints
-      errors -> Map.put(hints, :errors, Enum.map(errors, &normalize_error/1))
-    end
-  end
-
+  @spec normalize_error(term()) :: term()
   defp normalize_error(name) when is_atom(name), do: %{name: Atom.to_string(name)}
 
   defp normalize_error({name, description}) when is_atom(name) and is_binary(description),
     do: %{name: Atom.to_string(name), description: description}
 
-  defp normalize_error(%{} = map), do: map
+  defp normalize_error(other), do: other
 
-  defp extract_doc_text(%{"en" => text}), do: String.trim(text)
-  defp extract_doc_text(_), do: nil
+  @spec normalize(term()) :: term()
+  defp normalize(value) when is_atom(value) or is_number(value), do: value
+  defp normalize(value) when is_binary(value), do: if(String.valid?(value), do: value, else: inspect(value))
+  defp normalize(value) when is_tuple(value), do: Enum.map(Tuple.to_list(value), &normalize/1)
+  defp normalize([]), do: []
 
-  defp format_spec(name, arity, specs) do
-    case Map.get(specs, {name, arity}) do
-      nil ->
-        nil
-
-      [spec_ast | _] ->
-        name
-        |> Code.Typespec.spec_to_quoted(spec_ast)
-        |> Macro.to_string()
+  defp normalize([_ | _] = list) do
+    cond do
+      List.improper?(list) -> inspect(list)
+      Keyword.keyword?(list) -> normalize(Map.new(list))
+      true -> Enum.map(list, &normalize/1)
     end
   end
+
+  defp normalize(%_{} = struct) do
+    case JSON.Encoder.impl_for(struct) do
+      nil -> inspect(struct)
+      _ -> struct |> JSON.encode!() |> JSON.decode!()
+    end
+  end
+
+  defp normalize(map) when is_map(map) do
+    Map.new(map, fn {key, value} -> {normalize_key(key), normalize(value)} end)
+  end
+
+  defp normalize(other), do: inspect(other)
+
+  @spec normalize_key(term()) :: atom() | String.t()
+  defp normalize_key(key) when is_atom(key) or is_binary(key), do: normalize(key)
+  defp normalize_key(key), do: inspect(key)
 end

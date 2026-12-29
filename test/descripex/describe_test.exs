@@ -289,4 +289,52 @@ defmodule Descripex.DescribeTest do
       end
     end
   end
+
+  test "plain functions preserve defaults and overloaded specs" do
+    split = Enum.find(Describe.describe([String], String), &(&1.name == :split and &1.arity == 3))
+    assert split.defaults == 1
+    assert split.spec =~ "pattern()"
+    assert split.spec =~ "Regex.t()"
+
+    assert %{defaults: 1} = Describe.describe([String], String, :printable?)
+
+    [mod] = Descripex.Manifest.build([String]).modules
+    assert Enum.find(mod.functions, &(&1.name == "split" and &1.arity == 3)).spec == split.spec
+  end
+
+  test "Erlang modules resolve by short name" do
+    assert [%{short_name: "lists"}] = Describe.describe([:lists])
+    assert %{name: :reverse} = Describe.describe([:lists], "lists", :reverse)
+  end
+
+  @tag tmp_dir: true
+  test "Erlang HTML trees are not text", %{tmp_dir: dir} do
+    module = :descripex_html_fixture
+    doc = %{"en" => [{:p, [], ["Example"]}]}
+
+    docs =
+      {:docs_v1, 1, :erlang, "application/erlang+html", doc, %{},
+       [{{:function, :example, 0}, 1, ["example()"], doc, %{}}]}
+
+    forms = [
+      {:attribute, 1, :module, module},
+      {:attribute, 2, :export, [example: 0]},
+      {:function, 3, :example, 0, [{:clause, 3, [], [], [{:atom, 3, :ok}]}]}
+    ]
+
+    {:ok, ^module, beam} = :compile.forms(forms, [:binary, extra_chunks: [{"Docs", :erlang.term_to_binary(docs)}]])
+    path = Path.join(dir, "#{module}.beam")
+    File.write!(path, beam)
+    Code.prepend_path(dir)
+
+    on_exit(fn ->
+      Code.delete_path(dir)
+      :code.delete(module)
+      :code.purge(module)
+    end)
+
+    assert ^docs = Code.fetch_docs(module)
+    assert [%{description: nil, function_count: 1}] = Describe.describe([module])
+    assert [%{name: :example, description: nil}] = Describe.describe([module], module)
+  end
 end

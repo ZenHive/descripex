@@ -26,7 +26,7 @@ defmodule MyLib.Funding do
       period_hours: [kind: :value, default: 8, description: "Hours per period", schema: pos_integer()]
     ],
     returns: %{type: :float, description: "Annualized percentage rate", schema: float()},
-    returns_example: {:ok, %{apr: 10.95}}
+    returns_example: 10.95
   )
 
   @spec annualize(number(), pos_integer()) :: float()
