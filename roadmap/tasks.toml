@@ -662,7 +662,7 @@ done_at = "2026-08-26"
 id = 37
 phase = 10
 bundle = "v1-0-1-correctness"
-status = "pending"
+status = "done"
 title = "Fix per-arity api() binding, declaration order, macro hygiene, and docs"
 scores = { d = 5, b = 8, u = 8 }
 markers = ["bug", "parallel"]
@@ -685,14 +685,21 @@ Problems verified in `lib/descripex.ex` (cross-checked against `onchain`):
 5. **Macro hygiene & docs:** Evaluate `description` and `opts` once inside `api`/`emit_api` quote blocks (currently spliced 3x); make `namespace` handling in `__using__/1` hygienic without relying on caller-imported `if/2`; replace `@doc false` on public macros `api/2` and `api/3` with full `@doc` + `@spec`; remove the 15 no-op `@doc false` attributes on `defp`s; preserve `default: nil` in generated `@doc` text via `Keyword.fetch/2`; skip appending an empty `## API Functions` table when a module has zero `api()` calls.
 6. **Test cleanup in touched file:** Remove the redundant global `Code.compiler_options(docs: true)` toggle in `test/descripex_test.exs` (already enabled in `mix.exs` and `test/test_helper.exs`) and the 5 no-op `@doc false` on test `defp`s.
 """
+implemented = "Per-arity api() binding with real default counts and per-arity BEAM doc hints, source declaration order for __api__/0 and @moduledoc tables (preserving last-declaration-wins __api__/1), IO.warn on stacked api() calls, unbound/pre-generated def binding for downstream compatibility, real CompileError line numbers & excess-param diagnostics, single-eval macro hygiene, public @doc/@spec on api/2,3, default: nil doc rendering, and zero-decl empty table omission."
+delivered_by = "codex"
+verified = true
+verified_by = "claude"
+verification_ref = "herdr-orchestrate:rev-t37"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "a6973b8198e5dbfd865bff7f40b586f730684dcd"
 
 [[task]]
 id = 38
 phase = 10
 bundle = "v1-0-1-correctness"
-status = "pending"
+status = "done"
 title = "Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest"
 scores = { d = 4, b = 8, u = 7 }
 markers = ["bug", "parallel"]
@@ -715,14 +722,21 @@ Problems verified in `lib/descripex/manifest.ex`, `lib/descripex/describe.ex`, `
 4. **`mix descripex.manifest` hardening:** Run `Mix.Task.run("app.config", [])` instead of `"compile"` so `config/runtime.exs` and dependency `.app` files load; load apps safely and turn `:application.get_key(app, :modules) == :undefined` (including existing non-app atoms like `--app ok`) into `Mix.raise/1` instead of `MatchError`; create parent directories via `File.mkdir_p!/1` so documented `--output priv/manifest.json` works; reject empty `manifest_modules: []`; convert invalid CLI flags, unknown modules, and write failures into clean `Mix.raise/1` errors; sort discovered modules deterministically (`premise unverified — confirm whether :application.get_key/2 order is non-deterministic`).
 5. **Test isolation & coverage:** Switch `test/mix/tasks/descripex_manifest_test.exs` to `async: false` with saved/restored `:manifest_modules` env (and capture shell output cleanly), test `JSON.encode!/1` directly (not only `Jason.encode/1`), cover tuple/keyword `returns_example` and `--app ok` (`:undefined`), and exercise the `--pretty` fallback path.
 """
+implemented = "Recursive JSON-safe Manifest hints normalization (tuples -> arrays, keyword lists -> maps, JSON.Encoder structs preserved via JSON roundtrip, non-JSON structs -> inspect/1), stripped-BEAM/in-memory fallback from __api__/0, deduplicated Describe/Manifest introspection with Erlang module & multi-clause spec support, README returns_example float fix, and hardened mix descripex.manifest (app.config, safe app load, mkdir_p!, deterministic sort, isolated tests)."
+delivered_by = "codex"
+verified = true
+verified_by = "claude"
+verification_ref = "herdr-orchestrate:rev-t38"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "7cd4f5bd409f7831effbdb5f730a2d250589e010"
 
 [[task]]
 id = 39
 phase = 10
 bundle = "v1-0-1-correctness"
-status = "pending"
+status = "done"
 title = "Fix MCP inputSchema required order, multi-arity optionals, and opt collisions"
 scores = { d = 3, b = 7, u = 7 }
 markers = ["bug"]
@@ -745,8 +759,15 @@ Problems verified in `lib/descripex/mcp.ex`:
 4. **Embedded `$ref`/`$defs` check (`premise unverified — confirm before building on it`):** Test a recursive `JSONSpec.from_type/2` schema embedded via `emit_api/3`; if root-relative `"$ref"` / `"$defs"` break when nested under `properties.<name>`, rebase `$ref` and hoist `$defs` to top-level `inputSchema`.
 5. **v1.0.x docs alignment (no SemVer break):** Keep `name_style: :full`'s existing double-underscore output (`"my_lib__funding__annualize"`, already pinned in `test/descripex/mcp_test.exs`) and update the contradicting examples in `lib/descripex/mcp.ex` moduledoc and `CONSUMING.md`. Also refresh `CONSUMING.md`'s stale Step 5 `modules` schema, `pos_integer()` `"minimum" => 1`, and missing `param_order` in `__api__` examples.
 """
+implemented = "Ordered MCP inputSchema.required by entry.param_order, honored per-arity defaults without breaking non-contiguous arities, resolved param/opt collisions (param wins, merged before conversion), guarded nil params/opts, boolean schemas, and Erlang modules, rebased embedded JSONSpec.from_type/2  pointers with RFC 6901 escaping while preserving literal const/enum/examples/default data, and aligned mcp.ex moduledoc and CONSUMING.md with v1.0.x behavior."
+delivered_by = "claude"
+verified = true
+verified_by = "codex"
+verification_ref = "herdr-orchestrate:rev-t39"
 created_at = "2026-12-28"
 scored_at = "2026-12-28"
+done_at = "2026-12-29"
+shipped_in = "7a5e65a2dbdf445df881229c7ca59e47b7f7b438"
 
 [[task]]
 id = 40

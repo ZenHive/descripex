@@ -8,11 +8,11 @@
 > **Source of truth:** `roadmap/tasks.toml`, managed by `rmap`. This file is rendered — edit `tasks.toml` (or use `rmap` commands), then run `rmap render`. Task tables inside the `<!-- TASKS -->` marker pairs are overwritten; prose outside them is preserved.
 
 <!-- FOCUS:BEGIN -->
-**Focus phase:** 10 — v1.0.1 — Contract & Export Correctness (0 of 3 done · 0 in progress)
+**Focus phase:** 10 — v1.0.1 — Contract & Export Correctness (3 of 3 done · 0 in progress)
 
-**Last shipped:** no recent shipments
+**Last shipped:** Task 37 — Fix per-arity api() binding, declaration order, macro hygiene, and docs, Task 38 — Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest, Task 39 — Fix MCP inputSchema required order, multi-arity optionals, and opt collisions on 2026-12-29
 
-**Up next:** Task 38 — Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest [D:4/B:8/U:7 → Eff:1.88] 🚀
+**Up next:** Task 41 — Add opt-in MCP-safe tool name sanitization and collision warnings [D:3/B:6/U:6 → Eff:2.0] 🎯
 <!-- FOCUS:END -->
 
 ---

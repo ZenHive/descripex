@@ -970,7 +970,7 @@
       "id": 37,
       "phase": 10,
       "bundle": "v1-0-1-correctness",
-      "status": "pending",
+      "status": "done",
       "title": "Fix per-arity api() binding, declaration order, macro hygiene, and docs",
       "scores": {
         "d": 5,
@@ -1004,16 +1004,23 @@
         "test/descripex_test.exs",
         "test/support/fixtures.ex"
       ],
+      "shipped_in": "a6973b8198e5dbfd865bff7f40b586f730684dcd",
       "body": "Harden core `Descripex` macro expansion and declaration-to-arity binding for a SemVer-safe v1.0.1 patch release.\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nBlast radius: macro expansion, `__api__/0,1`, and BEAM doc-chunk metadata consumed by every downstream Descripex library (`onchain`, `mpp`, `zen_websocket`, `harness`).\n\nProblems verified in `lib/descripex.ex` (cross-checked against `onchain`):\n1. **Per-arity `api()` binding:** Downstream modules (`Onchain.RPC.fee_history`, `Onchain.Transaction.V2.new`, `Onchain.Transaction.V2.add_signature`) intentionally declare separate `api()` blocks per arity (e.g., `/2` and `/4`). Today, `__before_compile__/1` assigns `max_arity` and `defaults = max_arity - min_arity` to every entry and overwrites `meta[:hints]` across all arities in the compiler ETS doc table. Bind each `api()` declaration to its actual arity/arities (tracking real default-argument count instead of `max_arity - min_arity`, which overstates defaults for non-contiguous arities like `/2` and `/4` without `/3`), and propagate BEAM hints only to the arities belonging to that declaration. Do NOT reject distinct-arity declarations of the same function name.\n2. **Declaration order:** `@descripex_api_declarations` (`accumulate: true`) is never reversed, so `__api__/0` and generated `@moduledoc` tables list functions backwards. Reverse declarations into source order while preserving and testing \"last declaration wins\" semantics for `__api__/1` when multiple declarations share a name.\n3. **Stacked `api()` & ETS propagation safety:** Two consecutive `api()` calls with no intervening `def` overwrite the first `@doc` before it is consumed, while ETS propagation makes `meta[:hints]` look healthy. Detect and report unconsumed `api()` `@doc` overwrites, and fail loudly on unexpected compiler ETS doc-table tuple shapes when `docs: true` instead of silently matching `_ -> :ok`.\n4. **CompileError diagnostics:** Store `__CALLER__.line` on declarations so validation errors report the actual `api()` line instead of `line: 0`. Improve the excess-params error message (currently reports `doesn't match def param :_pattern`).\n5. **Macro hygiene & docs:** Evaluate `description` and `opts` once inside `api`/`emit_api` quote blocks (currently spliced 3x); make `namespace` handling in `__using__/1` hygienic without relying on caller-imported `if/2`; replace `@doc false` on public macros `api/2` and `api/3` with full `@doc` + `@spec`; remove the 15 no-op `@doc false` attributes on `defp`s; preserve `default: nil` in generated `@doc` text via `Keyword.fetch/2`; skip appending an empty `## API Functions` table when a module has zero `api()` calls.\n6. **Test cleanup in touched file:** Remove the redundant global `Code.compiler_options(docs: true)` toggle in `test/descripex_test.exs` (already enabled in `mix.exs` and `test/test_helper.exs`) and the 5 no-op `@doc false` on test `defp`s.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Per-arity api() binding with real default counts and per-arity BEAM doc hints, source declaration order for __api__/0 and @moduledoc tables (preserving last-declaration-wins __api__/1), IO.warn on stacked api() calls, unbound/pre-generated def binding for downstream compatibility, real CompileError line numbers & excess-param diagnostics, single-eval macro hygiene, public @doc/@spec on api/2,3, default: nil doc rendering, and zero-decl empty table omission.",
+      "delivered_by": "codex",
+      "verified": true,
+      "verified_by": "claude",
+      "verification_ref": "herdr-orchestrate:rev-t37",
       "cross_repo": []
     },
     {
       "id": 38,
       "phase": 10,
       "bundle": "v1-0-1-correctness",
-      "status": "pending",
+      "status": "done",
       "title": "Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest",
       "scores": {
         "d": 4,
@@ -1051,16 +1058,23 @@
         "test/mix/tasks/descripex_manifest_test.exs",
         "README.md"
       ],
+      "shipped_in": "7cd4f5bd409f7831effbdb5f730a2d250589e010",
       "body": "Open decision (answer and fold in before dispatch):\n- How should Elixir tuples (e.g., `returns_example: {:ok, %{apr: 10.95}}`) normalize to JSON in `Descripex.Manifest.build/1`? Recommended: JSON arrays (`[\"ok\", %{\"apr\" => 10.95}]`), keyword lists to maps, and structs without `JSON.Encoder` to `inspect/1` (once shipped in 1.0.1, the manifest JSON shape is covered by SemVer).\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nBlast radius: persisted JSON manifest format and CLI export (`Manifest.build/1`, `Describe.describe/1..3`, `mix descripex.manifest`).\n\nProblems verified in `lib/descripex/manifest.ex`, `lib/descripex/describe.ex`, `lib/mix/tasks/descripex.manifest.ex`, and `README.md`:\n1. **JSON-unsafe Manifest output:** `Manifest.normalize_hints/1` only normalizes `:errors` (and `normalize_error/1` has no catch-all clause). Tuple `returns_example` (including `README.md:28-29`), keyword defaults, and non-JSON structs crash both `JSON.encode!/1` and `Jason.encode!/1` with `Protocol.UndefinedError`. Recursively normalize `hints` to JSON-safe terms and fix the contradictory `returns_example: {:ok, %{apr: 10.95}}` in `README.md` (whose `@spec` returns `float()`).\n2. **Stripped-BEAM / in-memory fallback:** When `Code.fetch_docs/1` returns `{:error, :chunk_not_found}` (standard `mix release` with `strip_beams: true`) or `{:error, :module_not_found}` (in-memory modules), `Manifest.build/1` silently outputs `functions: []` even though `module.__api__()` exists. Synthesize function entries from `module.__api__()` when BEAM docs are unavailable.\n3. **Shared `Describe`/`Manifest` introspection:** Deduplicate BEAM doc/spec extraction between `Descripex.Describe` and `Descripex.Manifest` (keep scope strictly to `Describe` and `Manifest`, do NOT touch `lib/descripex.ex`). Fix `Describe` hardcoding `defaults: 0` for plain modules (read `Map.get(meta, :defaults, 0)`), guard `%{\"en\" => text}` with `when is_binary(text)` (`premise unverified — confirm with an Erlang erlang+html doc chunk before building on it`), handle Erlang module atoms (e.g., `:lists`) in `short_name/1`, avoid double `Code.fetch_docs/1` / `Code.Typespec.fetch_specs/1` per module, and format all `@spec` clauses for `{name, arity}` instead of dropping clauses after the first.\n4. **`mix descripex.manifest` hardening:** Run `Mix.Task.run(\"app.config\", [])` instead of `\"compile\"` so `config/runtime.exs` and dependency `.app` files load; load apps safely and turn `:application.get_key(app, :modules) == :undefined` (including existing non-app atoms like `--app ok`) into `Mix.raise/1` instead of `MatchError`; create parent directories via `File.mkdir_p!/1` so documented `--output priv/manifest.json` works; reject empty `manifest_modules: []`; convert invalid CLI flags, unknown modules, and write failures into clean `Mix.raise/1` errors; sort discovered modules deterministically (`premise unverified — confirm whether :application.get_key/2 order is non-deterministic`).\n5. **Test isolation & coverage:** Switch `test/mix/tasks/descripex_manifest_test.exs` to `async: false` with saved/restored `:manifest_modules` env (and capture shell output cleanly), test `JSON.encode!/1` directly (not only `Jason.encode/1`), cover tuple/keyword `returns_example` and `--app ok` (`:undefined`), and exercise the `--pretty` fallback path.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Recursive JSON-safe Manifest hints normalization (tuples -> arrays, keyword lists -> maps, JSON.Encoder structs preserved via JSON roundtrip, non-JSON structs -> inspect/1), stripped-BEAM/in-memory fallback from __api__/0, deduplicated Describe/Manifest introspection with Erlang module & multi-clause spec support, README returns_example float fix, and hardened mix descripex.manifest (app.config, safe app load, mkdir_p!, deterministic sort, isolated tests).",
+      "delivered_by": "codex",
+      "verified": true,
+      "verified_by": "claude",
+      "verification_ref": "herdr-orchestrate:rev-t38",
       "cross_repo": []
     },
     {
       "id": 39,
       "phase": 10,
       "bundle": "v1-0-1-correctness",
-      "status": "pending",
+      "status": "done",
       "title": "Fix MCP inputSchema required order, multi-arity optionals, and opt collisions",
       "scores": {
         "d": 3,
@@ -1094,9 +1108,16 @@
         "test/descripex/mcp_test.exs",
         "CONSUMING.md"
       ],
+      "shipped_in": "7a5e65a2dbdf445df881229c7ca59e47b7f7b438",
       "body": "Fix `Descripex.MCP.tools/2` `inputSchema` correctness defects and align `name_style: :full` / `CONSUMING.md` documentation with v1.0.0 behavior.\n\nBefore starting, check `.agents/skills/`, `.claude/skills/`, and global skills, load and apply all matching skills (including `elixir-idioms`, `code-style`, `testing`, `ex-slop`), and report which skills were applied.\n\nBlast radius: MCP tool `inputSchema` consumed by AI clients and `harness` dispatch.\n\nProblems verified in `lib/descripex/mcp.ex`:\n1. **Ordered `required`:** `build_params_properties/1` iterates the unordered `hints.params` map (with a redundant `Enum.reverse/1`) instead of `entry.param_order`, producing non-deterministic `required` ordering (e.g., `Descripex.Describe` emitted `[\"modules\", \"func_name\", \"mod_or_short\"]`). Build `required` in `entry.param_order` order.\n2. **Multi-arity optionality:** `build_params_properties/1` ignores function defaults/arities and marks all args without an explicit `default:` hint as `required` (making `Descripex.Describe.describe/1..3` uncallable at Level 1 or 2 via MCP). Using the accurate per-arity/default metadata from Task 37, relax `required` ONLY for trailing params whose shorter arity / default truly exists (do NOT rely blindly on `max_arity - min_arity`, since non-contiguous arities like `add_signature/2,4` without `/3` exist in `onchain`). Verify compatibility with `harness`'s missing-param checks.\n3. **Collisions, edge cases & cleanup:** Prevent `Map.merge(properties, opt_properties)` from silently overwriting a param schema when an opt shares the same name while leaving that name in `required`; default explicit `params: nil` / `opts: nil` safely to `%{}`; support boolean schemas from `JSONSpec.from_type/2` in `build_property/1`; handle Erlang module atoms without crashing in `module_name/2`; simplify `build_opts_properties/1` to return `props` directly instead of `{props, []}` and remove obvious function-restating comments.\n4. **Embedded `$ref`/`$defs` check (`premise unverified — confirm before building on it`):** Test a recursive `JSONSpec.from_type/2` schema embedded via `emit_api/3`; if root-relative `\"$ref\"` / `\"$defs\"` break when nested under `properties.<name>`, rebase `$ref` and hoist `$defs` to top-level `inputSchema`.\n5. **v1.0.x docs alignment (no SemVer break):** Keep `name_style: :full`'s existing double-underscore output (`\"my_lib__funding__annualize\"`, already pinned in `test/descripex/mcp_test.exs`) and update the contradicting examples in `lib/descripex/mcp.ex` moduledoc and `CONSUMING.md`. Also refresh `CONSUMING.md`'s stale Step 5 `modules` schema, `pos_integer()` `\"minimum\" => 1`, and missing `param_order` in `__api__` examples.\n",
       "created_at": "2026-12-28",
+      "done_at": "2026-12-29",
       "scored_at": "2026-12-28",
+      "implemented": "Ordered MCP inputSchema.required by entry.param_order, honored per-arity defaults without breaking non-contiguous arities, resolved param/opt collisions (param wins, merged before conversion), guarded nil params/opts, boolean schemas, and Erlang modules, rebased embedded JSONSpec.from_type/2  pointers with RFC 6901 escaping while preserving literal const/enum/examples/default data, and aligned mcp.ex moduledoc and CONSUMING.md with v1.0.x behavior.",
+      "delivered_by": "claude",
+      "verified": true,
+      "verified_by": "codex",
+      "verification_ref": "herdr-orchestrate:rev-t39",
       "cross_repo": []
     },
     {
