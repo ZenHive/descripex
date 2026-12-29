@@ -2,6 +2,96 @@
 
 All notable changes to this project are documented in this file.
 
+## [1.1.0] - 2026-12-29
+
+Consolidates the contract/export correctness fixes and additive schema-parity,
+MCP naming, and compile-time diagnostic improvements since 1.0.0. Fully
+backward-compatible with `~> 1.0`.
+
+### Added
+
+- **Unified `api/3` `schema:` preprocessing & `@spec` enrichment:**
+  - `api/3` `schema:` now runs through the same `normalize_type_ast/1` +
+    `convert_type/1` pipeline as runtime `@spec` enrichment, supporting unions
+    (`integer() | String.t()`, `atom() | String.t()`), `module()`, `node()`,
+    `nonempty_list(T)`, `[T, ...]`, and raw non-empty string-keyed JSON Schema
+    map literals (`%{"type" => "string", "format" => "uuid"}`) while preserving
+    `schema: %{}` empty-map parity and `schema: nil` tolerance. Unconvertible
+    `schema:` type ASTs now raise a clear `CompileError`.
+  - `@spec` enrichment now supports named spec arguments (`a :: number()`),
+    `when`-bounded and unbounded (`when x: var`) type variables (with cycle
+    protection), overloaded `@spec`s, `T | term()` / `T | any()` (classified as
+    `:no_type_info` rather than `:unconvertible`), and `:non_neg_integer`,
+    `:neg_integer`, and `:binary` opt types.
+- **Opt-in MCP tool name sanitization & collision handling (`Descripex.MCP.tools/2`):**
+  - `sanitize_names: true` (default `false` in 1.x for backward compatibility)
+    normalizes tool names to `^[a-zA-Z0-9_-]{1,128}$`: `!` → `_bang`, `?` →
+    `_q`, other disallowed characters → `_`, and over-long names truncated with
+    a deterministic 64-bit `:erlang.phash2/2` hash suffix.
+  - `on_collision: :warn | :raise` (default `:warn`) warns with a
+    `name_style: :full` hint or raises `ArgumentError` when multiple tools
+    resolve to the same name.
+- **Non-breaking compile-time `IO.warn` diagnostics** (with exact source file
+  and `api()` line) for multi-clause `:_pattern` param mismatches (when at
+  least one clause names that argument position), recursive destructured `=`
+  aliases (`%{id: id} = user`), same-arity duplicate `api()` declarations, and
+  stacked `api()` calls with no intervening `def`. Distinct-arity `api()`
+  declarations for the same function name and bodiless default-argument heads
+  remain silent.
+- Public `@doc` and `@spec` on `api/2` and `api/3` in HexDocs.
+
+### Fixed
+
+- **Per-arity `api()` binding & declaration order:** Distinct-arity `api()`
+  declarations for the same function name (including non-contiguous arities
+  such as `/2` and `/4` without `/3`) now bind each entry's actual arity,
+  default-argument count, and BEAM doc-chunk hints independently without
+  cross-arity corruption. `__api__/0` and generated `@moduledoc` tables now
+  preserve source declaration order (while `__api__/1` keeps
+  last-declaration-wins semantics), and modules with zero `api()` calls no
+  longer append an empty `## API Functions` table.
+- **Macro hygiene & compile-time errors:** Validation `CompileError`s report
+  the declaration's real source line (not `0`) and give a clear error when more
+  params are declared than the `def` accepts; `api/3` accepts partially dynamic
+  `opts` (e.g. `params: @shared_params`) and raises `ArgumentError` pointing to
+  `emit_api/3` for non-list `opts`; macro arguments evaluate once per
+  expansion; `__using__/1` namespace handling is hygienic; `default: nil`
+  renders in generated `@doc` text; `Descripex.Discoverable` compile errors
+  report the caller's file/line and guard non-list `modules:` literals.
+- **JSON-safe `Manifest` & stripped-BEAM fallback:** `Descripex.Manifest.build/1`
+  recursively normalizes `hints` to JSON-safe terms (tuples → arrays, keyword
+  lists → maps, `JSON.Encoder` structs preserved, non-JSON structs →
+  `inspect/1`), matches per-arity `__api__/0` hints without cross-arity bleed,
+  and falls back to `__api__/0` when BEAM doc chunks are missing (stripped
+  releases or in-memory modules). `Descripex.Describe` reports real default
+  counts on plain modules, handles Erlang module atoms without crashing, guards
+  non-binary doc chunks, and formats all `@spec` clauses for a `{name, arity}`.
+- **`mix descripex.manifest` hardening:** Runs `app.config` instead of
+  `compile`, safely loads apps and raises clean `Mix.Error` for unknown or
+  non-app atoms, invalid CLI flags, unknown modules, empty `manifest_modules:
+  []`, or write failures, creates missing parent directories for `--output`,
+  and sorts discovered modules deterministically.
+- **MCP `inputSchema` correctness:** `inputSchema.required` now follows
+  `entry.param_order` deterministically; trailing optional params from genuine
+  defaults are omitted from `required` without misclassifying non-contiguous
+  arities; param/opt name collisions let the param win; `nil` params/opts,
+  boolean schemas, and Erlang module atoms are handled safely; embedded
+  recursive `JSONSpec.from_type/2` `$ref`/`$defs` pointers are rebased with
+  RFC 6901 escaping while preserving literal `const`/`enum`/`examples`/`default`
+  data.
+
+### Changed
+
+- Updated `README.md` (install snippet `~> 1.1`, DSL/Ash compatibility note,
+  float `returns_example` matching `@spec`, optional `jason` note for
+  `--pretty`, `MCP.tools/2` options, and `API Stability` coverage),
+  `CONSUMING.md` (aligned `name_style: :full`, `param_order`, and Cookbook
+  examples), and `SECURITY.md` (`1.x` supported series).
+- Updated development and test dependencies in `mix.lock` (including security
+  advisory updates for `decimal`, `hpax`, `plug`, and `yaml_elixir`). No
+  runtime dependency requirement changed (`json_spec ~> 1.1` remains the sole
+  runtime dependency).
+
 ## [1.0.0] - 2026-08-26
 
 First stable release. No behavioural change over 0.13.0 — the version bump is

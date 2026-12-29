@@ -4,7 +4,7 @@
   "default_branch": "main",
   "vision": "Make Descripex-annotated libraries fully discoverable and consumable by AI agents through structured metadata and standard protocols.",
   "focus": {
-    "phase": 10
+    "phase": 11
   },
   "phases": {
     "1": {
@@ -15,12 +15,12 @@
     "10": {
       "name": "v1.0.1 — Contract & Export Correctness",
       "order": 10,
-      "status": "pending"
+      "status": "done"
     },
     "11": {
       "name": "v1.1.0 — Schema Parity, MCP Naming & Compile Warnings",
       "order": 11,
-      "status": "pending"
+      "status": "done"
     },
     "2": {
       "name": "v0.4.1 — BEAM Docs Coexistence",

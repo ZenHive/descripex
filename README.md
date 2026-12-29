@@ -9,7 +9,7 @@ Add `descripex` to your dependencies:
 ```elixir
 def deps do
   [
-    {:descripex, "~> 1.0"}
+    {:descripex, "~> 1.1"}
   ]
 end
 ```

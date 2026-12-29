@@ -2,15 +2,15 @@
 
 **Vision:** Make Descripex-annotated libraries fully discoverable and consumable by AI agents through structured metadata and standard protocols.
 
-**Current version:** v1.0.0 (published 2026-08-26)
+**Current version:** v1.1.0 (prepared 2026-12-29)
 **Completed work details:** See [CHANGELOG.md](CHANGELOG.md).
 
 > **Source of truth:** `roadmap/tasks.toml`, managed by `rmap`. This file is rendered — edit `tasks.toml` (or use `rmap` commands), then run `rmap render`. Task tables inside the `<!-- TASKS -->` marker pairs are overwritten; prose outside them is preserved.
 
 <!-- FOCUS:BEGIN -->
-**Focus phase:** 10 — v1.0.1 — Contract & Export Correctness (3 of 3 done · 0 in progress)
+**Focus phase:** 11 — v1.1.0 — Schema Parity, MCP Naming & Compile Warnings (3 of 3 done · 0 in progress)
 
-**Last shipped:** Task 37 — Fix per-arity api() binding, declaration order, macro hygiene, and docs, Task 38 — Make Manifest JSON-safe, add stripped-BEAM fallback, and harden mix descripex.manifest, Task 39 — Fix MCP inputSchema required order, multi-arity optionals, and opt collisions on 2026-12-29
+**Last shipped:** Task 40 — Unify api/3 schema: preprocessing with @spec conversion and fix spec edge cases, Task 41 — Add opt-in MCP-safe tool name sanitization and collision warnings, Task 42 — Warn on compile-time param validation bypasses and same-arity duplicate api() declarations on 2026-12-29
 
 **Up next:** none — focus phase complete or all blocked
 <!-- FOCUS:END -->
@@ -60,6 +60,18 @@
 ---
 
 ## Shipped
+
+### v1.1.0 — Contract Correctness, Schema Parity & MCP Hardening
+
+> Consolidates Phase 10 (per-arity `api()` binding, JSON-safe `Manifest` + stripped-BEAM fallback, hardened `mix descripex.manifest`, MCP `inputSchema` correctness) and Phase 11 (unified `api/3` `schema:`/`@spec` conversion, opt-in MCP tool name sanitization & collision checks, non-breaking compile-time `IO.warn` diagnostics). See [CHANGELOG.md](CHANGELOG.md#110---2026-12-29).
+
+<!-- TASKS:BEGIN phase=11 -->
+> 3 tasks. See [CHANGELOG.md](CHANGELOG.md#phase-11-v1-1-0-schema-parity-mcp-naming-compile-warnings).
+<!-- TASKS:END -->
+
+<!-- TASKS:BEGIN phase=10 -->
+> 3 tasks. See [CHANGELOG.md](CHANGELOG.md#phase-10-v1-0-1-contract-export-correctness).
+<!-- TASKS:END -->
 
 ### v0.6.0 — JSONSpec Integration + MCP Tools
 
