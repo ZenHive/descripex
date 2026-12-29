@@ -325,4 +325,17 @@ defmodule Descripex.ManifestTest do
     assert [%{functions: functions}] = Descripex.Manifest.build([module]).modules
     assert Enum.sort(Enum.map(functions, &{&1.name, &1.description})) == [{"one", "One."}, {"two", "Two."}]
   end
+
+  test "distinct-arity api() declarations keep per-arity hints in Manifest" do
+    [mod] = Descripex.Manifest.build([Descripex.Test.PerArityFixture]).modules
+
+    by_key = Map.new(mod.functions, &{{&1.name, &1.arity}, &1})
+
+    assert by_key[{"new", 2}].hints.description == "Build from a pair."
+    assert by_key[{"new", 2}].hints.params |> Map.keys() |> Enum.sort() == [:key, :value]
+    assert by_key[{"new", 4}].hints.description == "Build from four fields."
+    assert by_key[{"new", 4}].hints.params |> Map.keys() |> Enum.sort() == [:a, :b, :c, :d]
+    assert by_key[{"lookup", 2}].hints.description == "Look up a key."
+    assert by_key[{"lookup", 3}].hints.description == "Look up a scoped key."
+  end
 end

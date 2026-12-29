@@ -40,10 +40,28 @@ defmodule Descripex.Manifest do
       if is_nil(docs) do
         Enum.map(entries, &api_function/1)
       else
-        hints = Map.new(entries, &{&1.name, &1.hints})
+        hints_by_arity =
+          for entry <- entries,
+              arity <- (entry.arity - entry.defaults)..entry.arity,
+              into: %{} do
+            {{entry.name, arity}, entry.hints}
+          end
+
+        single_name_hints =
+          entries
+          |> Enum.group_by(& &1.name)
+          |> Map.new(fn
+            {name, [entry]} -> {name, entry.hints}
+            {name, _multiple} -> {name, nil}
+          end)
 
         for function <- documented_functions(module, docs) do
-          %{function | hints: Map.get(hints, function.name, function.hints)}
+          hints =
+            Map.get(hints_by_arity, {function.name, function.arity}) ||
+              Map.get(single_name_hints, function.name) ||
+              function.hints
+
+          %{function | hints: hints}
         end
       end
 
