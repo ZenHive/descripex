@@ -57,17 +57,48 @@ defmodule Descripex.DiscoverableTest do
   end
 
   describe "compile-time validation" do
-    test "missing :modules option raises CompileError" do
+    test "missing :modules option raises CompileError with caller location" do
+      error =
+        assert_raise CompileError, ~r/requires a :modules option/, fn ->
+          Code.compile_string(
+            """
+            defmodule InvalidDiscoverable do
+              use Descripex.Discoverable
+            end
+            """,
+            "invalid_discoverable.ex"
+          )
+        end
+
+      assert error.file == "invalid_discoverable.ex"
+      assert error.line == 2
+    after
+      :code.purge(InvalidDiscoverable)
+      :code.delete(InvalidDiscoverable)
+    end
+
+    test "non-list literal :modules option raises CompileError" do
       assert_raise CompileError, ~r/requires a :modules option/, fn ->
         Code.compile_string("""
-        defmodule InvalidDiscoverable do
-          use Descripex.Discoverable
+        defmodule NonListDiscoverable do
+          use Descripex.Discoverable, modules: :not_a_list
         end
         """)
       end
     after
-      :code.purge(InvalidDiscoverable)
-      :code.delete(InvalidDiscoverable)
+      :code.purge(NonListDiscoverable)
+      :code.delete(NonListDiscoverable)
+    end
+
+    test "module attribute :modules option works" do
+      defmodule AttrDiscoverable do
+        @moduledoc false
+        @mods [AnnotatedFixture]
+        use Descripex.Discoverable, modules: @mods
+      end
+
+      assert AttrDiscoverable.__descripex_modules__() == [AnnotatedFixture]
+      assert length(AttrDiscoverable.describe()) == 1
     end
   end
 end

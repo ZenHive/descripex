@@ -62,7 +62,7 @@ defmodule Descripex.MixProject do
       # JSON encoding (for mix descripex.manifest task)
       {:jason, "~> 1.4", only: [:dev, :test], runtime: false},
 
-      # JSON Schema from Elixir type syntax (compile-time only)
+      # JSON Schema from Elixir type syntax (compile-time and runtime @spec enrichment)
       {:json_spec, "~> 1.1"}
     ]
   end

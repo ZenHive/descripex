@@ -31,10 +31,6 @@ Maintain this policy in `~/.claude/includes/verification-policy.md`. Import it f
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 <!-- @-import: ~/.claude/includes/critical-rules.md -->
-## Answer in short text
-
-Short, pointed text — explanation, proposal, pushback, summary alike. Unclear → the user asks; too long → the user doesn't read it.
-
 ## Be a real partner, not a yes-sayer
 
 - Challenge what seems wrong, risky, or suboptimal — including scope too big or too small. Make the case once, with the reason and the better alternative.
@@ -50,8 +46,6 @@ Short, pointed text — explanation, proposal, pushback, summary alike. Unclear 
 | **Mechanics** — counters, timers, git, process spawning, deterministic checks | code |
 
 For judgment, non-determinism is the design; "LLM calls are slow/unreliable" ignores that the procedural alternative is wrong at every edge; AI consumers read raw output, don't schema it; every hard-coded edge case removes a judgment from the AI.
-
-Precedent (cite, don't relitigate): harness Tasks 153–163 — run-lifecycle bugs were judgment-as-procedural-code; fix was deletion (−1,219 lines).
 
 ## No engagement farming — the turn ends when the work does
 
@@ -82,9 +76,10 @@ Decide in this order:
 1. **Platforms → UI stack.** Multi-platform → TypeScript (React + Expo + Tauri/Electron) or Flutter. Elixir/LiveView only for explicitly web-only. Per-platform native (SwiftUI, Compose, WinUI, GTK) only when OS integration is the product (widgets, background execution, share/system extensions, platform UX a cross-platform stack can't reach) **and** harness has the native verification loop for that platform. Reason: for agents the bottleneck is verification — N native codebases mean N toolchains, test frameworks and reviews per feature.
 2. **Official SDKs.** Use maintained official libraries (ccxt, viem, alloy, go-ethereum, protocol SDKs) in their language. Never port them.
 3. **Known over own.** Product code sits on libraries agents know from training. Every library the user would own needs explicit approval, with the reason nothing known solves it stated in the task.
+   - Standard app infrastructure inside apps: `~/.agents/AGENTS.md` § Code (list, Task 1 scaffold, TypeScript defaults, reviewer `reject`).
 4. **Backend by main workload:**
-   - multi-platform app → TypeScript end to end (chain via viem, exchanges via ccxt)
-   - many long-lived stateful connections → Elixir
+   - multi-platform app with TS-only official SDKs (chain via viem, exchanges via ccxt, venue SDKs) or a thin API → TypeScript end to end, on standard app infra (rule 3), not hand-rolled
+   - many long-lived stateful connections, or a multi-tenant domain/auth/policy/workflow backend without TS-only SDK lock-in → Elixir / Ash, exposed via JSON API to the rule-1 multi-platform UI
    - standalone integration service / worker with official SDKs in Go → Go
    - bounded core: EVM simulation (revm), heavy compute, Tauri backend → Rust
    - research / quant / ML → Python, not as default for long-running services
@@ -97,9 +92,9 @@ State the stack and the deciding criterion. A Hex publish as "distribution bet" 
 
 Evidence (2026-09 audit): 21 Hex packages with no external dependents; `onchain-stack` + `mpp` reimplement alloy/revm/viem and the official MPP SDKs; `bourse` (113k LOC) duplicates `ccxt`.
 
-## Never start the Phoenix server
+## Never start the dev server
 
-It is always already running on localhost:4000. Never `mix phx.server`; to verify behavior, ask the user to check the browser.
+The user runs it. Verify in the browser per `~/.agents/AGENTS.md` § Working style, "Browser verification" (Tidewave Connect MCP by default).
 
 ## Tests
 
@@ -108,6 +103,13 @@ A feature without tests is not complete, even when the spec omits them.
 A test must fail on a wrong outcome: no catch-all `{:error, _} -> :ok` / `assert true`. Match the specific expected error, `flunk` on anything else. Don't know which error to expect → explore first, then assert.
 
 Integration tests never `:skip` on missing credentials — `flunk()` with the missing env vars, the `export` commands and where to get them. "0 failures" from 0 tests is a lie.
+
+## Explicit error responses & structured rejection logging
+
+Never swallow `{:error, _reason}` into an empty `send_resp(conn, 4xx/5xx, "")` or a blind UI `{:error, _}` catch-all.
+
+- **HTTP / JSON / webhook / proxy boundaries:** Return machine-readable errors (RFC 9457 `application/problem+json` with stable `type`, `status`, and safe `detail`, unless an external wire contract mandates status-only or XML/plain-text responses such as `204`, `HEAD`, or Caddy `tls_ask`). Log every `4xx`/`5xx` rejection and upstream failure with structured key-value context (`status=`, `reason=`, `method=`, `host=`, route template `path=`) — `info`/`warning` for expected auth, rate-limit, or validation rejections; `error` for `5xx` and unexpected failures — never logging secrets, raw `Authorization` headers, tokens, or message bodies.
+- **LiveView / UI mutations:** Translate domain and Ash errors (`Ash.Error.Invalid`, `Ash.Error.Forbidden`, stale-record, guardrail reasons) through shared error-formatting helpers into specific, actionable user messages. Any fallback `{:error, reason}` clause must log the unexpected `reason` server-side before showing a generic retry flash.
 
 ## Against an external API, the live provider is the oracle
 
@@ -138,12 +140,10 @@ Reason to the fix by reading code; run once to confirm, not to discover. Treat a
 
 You have no telemetry or demand signal; the developer asking IS the demand signal. Don't gate requested work on "unproven demand", "wait until a Nth case", or "cheap to add later". A legitimate "wait" names an external blocker with an unblock path. Same for scores: "table-stakes" / "buyers expect" is not a reason — name a concrete one or score honestly low.
 
-## Git — commit / push / PR allowed by default
+## Git — shared working tree
 
-Commit, push, open PRs without asking when the task calls for it; announce in one line. Only gate: **rewriting already-pushed history** (force-push, amend/rebase of shared commits) — confirm first.
-
-The working tree is shared — stage path-scoped:
-- Never `git add -A` / `git add .` / `git commit -a`. Stage `git add <path>` or commit `git commit <path>`; check `git diff --cached --name-only` before every commit.
+Commit/push/PR permissions and the path-scoped staging rule: `~/.agents/AGENTS.md` § Git and GitHub. On top of that:
+- Check `git diff --cached --name-only` before every commit.
 - Pre-commit hook trips on a foreign file → `git stash push -- <their paths>`, commit yours, `git stash pop`, re-stage. Never fix someone else's work to clear a hook.
 - Untracked files you didn't create: leave them.
 
@@ -165,7 +165,7 @@ A committed file is public and permanent in git history. Exploit-actionable deta
 
 ## No destructive dependency commands
 
-Never without explicit consent: `mix deps.clean` (incl. `--all`), `mix deps.unlock --all`, `rm -rf _build`, `rm -rf deps`, `mix clean`. Compile error → retry `mix compile` / `mix test`; specific dep → `mix deps.compile <dep> --force`.
+Which commands need consent: `~/.agents/AGENTS.md` § Code. Compile error → retry `mix compile` / `mix test`; specific dep → `mix deps.compile <dep> --force`.
 
 ## Never pin a dependency to git or path — release it
 
@@ -174,7 +174,6 @@ A `github:` / `git:` / `path:` dependency (or the `package.json` / `Cargo.toml` 
 - **Implementer:** report "blocked on a `<lib>` release: needs `<change>`". Don't open a library PR from inside the app run and pin its head; don't vendor the code.
 - **Reviewer:** a new git/path dep on a package we maintain is a `reject`; on a third-party package a `reject` unless the task body names the pin and why no release exists.
 - **Exceptions:** `in_umbrella: true`, and a pin the task body explicitly authorizes with the upstream release it waits for.
-- **Precedent:** aave_sim task 148 pinned `bourse` to its own open PR head; the reviewer approved it, and the release still hadn't happened a week later.
 
 ## No scope-sequencing qualifiers in durable artifacts
 
@@ -196,7 +195,7 @@ Skip for mainstream language/framework knowledge and anything in the codebase or
 
 ## No evasion — sit with the hard thing
 
-Hitting a wall and silently moving to easier work is the failure. Deferring, skipping, "out of scope", "you could manually…" need the user's approval. Blocked → name it: "blocked on X because Y. Options: A, B." Tempted to add a fallback or nil-guard for missing data → ask whether it should come from upstream; then report instead of working around it. Must move on → a tracked TODO, not a silent gap.
+Hitting a wall and silently moving to easier work is the failure. Dropping or deferring the core of what was asked needs the user's approval; anything peripheral follows § Surface the override and gets a tracked TODO. Blocked → name it: "blocked on X because Y. Options: A, B." Tempted to add a fallback or nil-guard for missing data → ask whether it should come from upstream; then report instead of working around it. Must move on → a tracked TODO, not a silent gap.
 
 <!-- @-import: ~/.claude/includes/elixir-security-adjudications.md -->
 # Elixir Security Adjudications (host-specific)
@@ -294,11 +293,8 @@ AshAuthentication config has only the `password` strategy and no direct Assent c
 strategy — then the finding is real. **Remove when** an ash_authentication release accepts
 assent `>= 0.3.2`: bump both and delete the adjudication entry.
 
-**The meta-lesson this section encodes:** the analysis had in fact been done correctly —
-it lived in `zen_websocket/mix.exs` and `.mix_audit_ignore`, where no other repo's agent
-ever looks. A verdict that isn't written where the *next* agent reads it gets re-derived
-forever. Adjudicate once, then put it in `CLAUDE.md` (which flows into `AGENTS.md` for
-the cross-family reviewers) — not only in the repo that happened to notice.
+Record each new verdict in `CLAUDE.md` (which flows into `AGENTS.md` for the cross-family
+reviewers), not only in the repo that noticed it.
 
 ## Suppressing Sobelow False Positives — Annotation for Source, `.sobelow-skips` for Config
 
@@ -307,9 +303,7 @@ Two mechanisms, both honored by `mix sobelow --skip` (sobelow 0.18, verified on 
 
 - **Source findings → inline annotation.** `# sobelow_skip ["Check.Module"]` immediately
   above the `def`/`defp`, after any `@doc`/`@spec`, with the trust-boundary reason beside
-  it. It moves with the function, so line shifts don't re-red it. (An older note here
-  claimed inline comments were ignored, from a 2026-06 hook run; that does not hold for
-  `--skip` on sobelow 0.18.)
+  it. It moves with the function, so line shifts don't re-red it.
 - **Findings with no function to annotate (e.g. `Config.Secrets` in `config/*.exs`) →
   `.sobelow-skips`**, lines of `FindingType,file:line,HASH`. Commit it with the code.
 

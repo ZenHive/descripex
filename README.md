@@ -166,7 +166,7 @@ mix descripex.manifest --app my_app           # auto-discover annotated modules
 mix descripex.manifest --pretty --output priv/manifest.json MyApp.Funding
 ```
 
-Requires `jason ~> 1.4` as a dev dependency in your project. Modules can also be configured via `config :descripex, manifest_modules: [...]`.
+Uses Elixir's built-in `JSON` module by default; add `jason ~> 1.4` as an optional dev dependency if you want `--pretty` formatting. Modules can also be configured via `config :descripex, manifest_modules: [...]`.
 
 ## Dogfooding
 
