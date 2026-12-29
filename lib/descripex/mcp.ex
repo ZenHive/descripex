@@ -17,6 +17,25 @@ defmodule Descripex.MCP do
       Descripex.MCP.tools([MyLib.Funding], name_style: :full)
       # => [%{name: "my_lib__funding__annualize", ...}]
 
+  ## Client-safe names
+
+  Elixir names such as `fetch!` and `valid?` are kept verbatim by default, but
+  many MCP clients reject them. `sanitize_names: true` makes every name match
+  `^[a-zA-Z0-9_-]{1,128}$`: `!` becomes `_bang`, `?` becomes `_q`, any other
+  disallowed character becomes `_`, and a name over 128 characters is cut and
+  given a hash suffix derived from the original name.
+
+      Descripex.MCP.tools([MyLib.Store], sanitize_names: true)
+      # => [%{name: "store__fetch", ...}, %{name: "store__fetch_bang", ...}]
+
+  ## Name collisions
+
+  Tools can end up sharing a name: modules with the same short name, one function
+  declared separately for several arities, or distinct names that sanitize alike.
+  All tools are still returned, with a warning listing the shared names. Pass
+  `on_collision: :raise` to raise `ArgumentError` instead. `name_style: :full`
+  resolves collisions between modules, not those between arities.
+
   """
 
   use Descripex
@@ -26,10 +45,18 @@ defmodule Descripex.MCP do
   # Keywords mapping arbitrary names (possibly "const" or "default") to schemas.
   @named_schema_keywords ~w(properties patternProperties dependentSchemas $defs definitions)
 
+  @max_name_length 128
+  @hash_range 0x1_0000_0000
+
   api(:tools, "Convert Descripex-annotated modules into MCP tool definitions.",
     params: [
       modules: [kind: :value, description: "List of module atoms to convert"],
-      opts: [kind: :value, default: [], description: "Options: name_style (:short | :full)"]
+      opts: [
+        kind: :value,
+        default: [],
+        description:
+          "Options: name_style (:short | :full), sanitize_names (boolean, default false), on_collision (:warn | :raise, default :warn)"
+      ]
     ],
     returns: %{type: :list, description: "List of MCP tool definition maps with name, description, and inputSchema"},
     returns_example: [
@@ -42,14 +69,68 @@ defmodule Descripex.MCP do
   )
 
   @spec tools([module()]) :: [map()]
-  @spec tools([module()], keyword()) :: [map()]
+  @spec tools([module()],
+          name_style: :short | :full,
+          sanitize_names: boolean(),
+          on_collision: :warn | :raise
+        ) :: [map()]
   def tools(modules, opts \\ []) when is_list(modules) do
     name_style = Keyword.get(opts, :name_style, :short)
+    sanitize? = Keyword.get(opts, :sanitize_names, false)
+    on_collision = opts |> Keyword.get(:on_collision, :warn) |> validate_on_collision!()
 
-    Enum.flat_map(modules, fn module ->
-      build_module_tools(module, name_style)
-    end)
+    tools =
+      modules
+      |> Enum.flat_map(&build_module_tools(&1, name_style))
+      |> sanitize_names(sanitize?)
+
+    report_collisions(tools, on_collision)
+    tools
   end
+
+  defp validate_on_collision!(value) when value in [:warn, :raise], do: value
+
+  defp validate_on_collision!(value) do
+    raise ArgumentError, "invalid :on_collision option: expected :warn or :raise, got: #{inspect(value)}"
+  end
+
+  defp sanitize_names(tools, false), do: tools
+  defp sanitize_names(tools, true), do: Enum.map(tools, &%{&1 | name: sanitize_name(&1.name)})
+
+  defp sanitize_name(name) do
+    name
+    |> String.replace("!", "_bang")
+    |> String.replace("?", "_q")
+    |> String.replace(~r/[^a-zA-Z0-9_-]/u, "_")
+    |> cap_length(name)
+  end
+
+  defp cap_length(sanitized, _original) when byte_size(sanitized) <= @max_name_length, do: sanitized
+
+  # Hashing the original keeps long names apart even when they sanitize alike.
+  # Two salted 32-bit hashes make 64 bits without depending on `:crypto`.
+  defp cap_length(sanitized, original) do
+    hash = <<:erlang.phash2({0, original}, @hash_range)::32, :erlang.phash2({1, original}, @hash_range)::32>>
+    suffix = "_" <> Base.encode16(hash, case: :lower)
+    binary_part(sanitized, 0, @max_name_length - byte_size(suffix)) <> suffix
+  end
+
+  defp report_collisions(tools, on_collision) do
+    names = Enum.map(tools, & &1.name)
+
+    case Enum.uniq(names -- Enum.uniq(names)) do
+      [] -> :ok
+      duplicates -> duplicates |> collision_message() |> report_collision(on_collision)
+    end
+  end
+
+  defp collision_message(duplicates) do
+    "duplicate MCP tool name(s): #{Enum.map_join(duplicates, ", ", &inspect/1)}. " <>
+      "Pass `name_style: :full` to distinguish modules that share a short name."
+  end
+
+  defp report_collision(message, :warn), do: IO.warn(message)
+  defp report_collision(message, :raise), do: raise(ArgumentError, message)
 
   defp build_module_tools(module, name_style) do
     Code.ensure_loaded!(module)

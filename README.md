@@ -146,7 +146,15 @@ Descripex.MCP.tools([MyLib.Funding, MyLib.Risk])
 # => [%{name: "funding__annualize", description: "...", inputSchema: %{...}}, ...]
 ```
 
-Each `api()`-annotated function becomes a tool with `name`, `description`, and `inputSchema`. Every property carries a concrete JSON Schema `type` (or `enum`): params declaring `schema:` use it directly, params without it are typed from the function's `@spec`, and opts are typed from their declared `type:`. Only types a typespec can't express (e.g. `term()`, `{module, opts}` tuples) fall back to description-only. Pass `name_style: :full` for fully-qualified tool names.
+Each `api()`-annotated function becomes a tool with `name`, `description`, and `inputSchema`. Every property carries a concrete JSON Schema `type` (or `enum`): params declaring `schema:` use it directly, params without it are typed from the function's `@spec`, and opts are typed from their declared `type:`. Only types a typespec can't express (e.g. `term()`, `{module, opts}` tuples) fall back to description-only.
+
+`Descripex.MCP.tools/2` accepts these options:
+
+| Option | Default | Effect |
+|--------|---------|--------|
+| `name_style: :short \| :full` | `:short` | `:full` uses the fully-qualified module name (`my_lib__funding__annualize`) |
+| `sanitize_names: boolean` | `false` | `true` makes every name match `^[a-zA-Z0-9_-]{1,128}$` for strict clients: `!` → `_bang`, `?` → `_q`, other characters → `_`, over-long names are cut with a hash suffix |
+| `on_collision: :warn \| :raise` | `:warn` | What to do when several tools share a name: warn and return them all, or raise `ArgumentError` |
 
 ## Static JSON Export
 
@@ -181,7 +189,7 @@ following surface is covered — a breaking change to it requires a major bump:
 - the generated `__api__/0` and `__api__/1` and the shape of the `hints` map
   they and `@doc hints:` carry
 - `Descripex.Manifest.build/1`, `Descripex.Describe.describe/1..3`,
-  `Descripex.MCP.tools/1`, `use Descripex.Discoverable`,
+  `Descripex.MCP.tools/1..2`, `use Descripex.Discoverable`,
   `Descripex.typeless_params/1`, `Descripex.normalize_for_doc_compare/1`
 - the `mix descripex.manifest` task and its JSON output shape
 

@@ -1,6 +1,8 @@
 defmodule Descripex.MCPTest do
   use ExUnit.Case, async: true
 
+  import ExUnit.CaptureIO
+
   alias Descripex.Test.AnnotatedFixture
   alias Descripex.Test.ErrorsFixture
   alias Descripex.Test.MultiArityFixture
@@ -286,6 +288,111 @@ defmodule Descripex.MCPTest do
     end
   end
 
+  describe "tools/2 sanitize_names" do
+    @punctuated ~S"""
+    use Descripex
+    api(:fetch, "Fetch.")
+    def fetch, do: :ok
+    api(:fetch!, "Fetch or raise.")
+    def fetch!, do: :ok
+    api(:valid, "Valid.")
+    def valid, do: :ok
+    api(:valid?, "Valid?")
+    def valid?, do: true
+    """
+
+    test "names are kept verbatim when omitted or false" do
+      for opts <- [[], [sanitize_names: false]] do
+        assert function_names(@punctuated, opts) == ~w(fetch fetch! valid valid?)
+      end
+    end
+
+    test "maps ! and ? to distinct suffixes without colliding" do
+      opts = [sanitize_names: true, on_collision: :raise]
+      assert function_names(@punctuated, opts) == ~w(fetch fetch_bang valid valid_q)
+    end
+
+    test "replaces every other disallowed character with an underscore" do
+      body = ~S"""
+      use Descripex
+      api(:"a.b-c é", "Odd name.")
+      def unquote(:"a.b-c é")(), do: :ok
+      """
+
+      assert function_names(body, []) == ["a.b-c é"]
+      assert function_names(body, sanitize_names: true) == ["a_b-c__"]
+    end
+
+    test "leaves a 128-character name alone and caps longer ones deterministically" do
+      prefix = "long_name_fixture__"
+      exact = String.duplicate("a", 128 - String.length(prefix))
+      functions = [exact, exact <> "b", exact <> "c"]
+      body = Enum.map_join(functions, "\n", &"api(:#{&1}, \"Long.\")\ndef #{&1}, do: :ok")
+      module = Module.concat(__MODULE__, "LongNameFixture")
+      create_module(module, "use Descripex\n" <> body)
+
+      names = tool_names([module], sanitize_names: true, on_collision: :raise)
+
+      assert length(names) == 3
+      assert (prefix <> exact) in names
+      assert Enum.all?(names, &(&1 =~ ~r/\A[a-zA-Z0-9_-]{1,128}\z/))
+      assert names == tool_names([module], sanitize_names: true)
+    end
+  end
+
+  describe "tools/2 on_collision" do
+    test "warns by default and still returns every tool" do
+      {names, warning} = with_io(:stderr, fn -> tool_names([V1.Funding, V2.Funding], []) end)
+
+      assert names == ["funding__rate", "funding__rate"]
+      assert warning =~ ~s("funding__rate")
+      assert warning =~ "name_style: :full"
+      assert capture_io(:stderr, fn -> tool_names([V1.Funding, V2.Funding], on_collision: :warn) end) =~ "funding__rate"
+    end
+
+    test ":raise raises ArgumentError with the same hint" do
+      error =
+        assert_raise ArgumentError, fn ->
+          Descripex.MCP.tools([V1.Funding, V2.Funding], on_collision: :raise)
+        end
+
+      assert error.message =~ ~s("funding__rate")
+      assert error.message =~ "name_style: :full"
+    end
+
+    test "is silent when names are distinct" do
+      # stderr capture is global, so other async modules may write to it too.
+      warning = capture_io(:stderr, fn -> tool_names([V1.Funding, V2.Funding], name_style: :full) end)
+      refute warning =~ "duplicate MCP tool name"
+    end
+
+    test "detects names that only collide after sanitization" do
+      module = Module.concat(__MODULE__, "SanitizedCollision")
+
+      create_module(module, ~S"""
+      use Descripex
+      api(:fetch!, "Fetch or raise.")
+      def fetch!, do: :ok
+      api(:fetch_bang, "Fetch bang.")
+      def fetch_bang, do: :ok
+      """)
+
+      assert length(tool_names([module], on_collision: :raise)) == 2
+
+      assert_raise ArgumentError, ~r/"sanitized_collision__fetch_bang"/, fn ->
+        Descripex.MCP.tools([module], sanitize_names: true, on_collision: :raise)
+      end
+    end
+
+    test "rejects invalid values even without a collision" do
+      for value <- [:ignore, nil, "raise"] do
+        assert_raise ArgumentError, ~r/:on_collision/, fn ->
+          Descripex.MCP.tools([AnnotatedFixture], on_collision: value)
+        end
+      end
+    end
+  end
+
   describe "multi-module" do
     test "flattens tools from multiple modules" do
       tools = Descripex.MCP.tools([AnnotatedFixture, SchemaFixture])
@@ -326,7 +433,9 @@ defmodule Descripex.MCPTest do
     end
 
     test "separate per-arity declarations keep their own required params" do
-      assert [new2, new4, lookup2, lookup3] = Descripex.MCP.tools([PerArityFixture])
+      {tools, warning} = with_io(:stderr, fn -> Descripex.MCP.tools([PerArityFixture]) end)
+      assert [new2, new4, lookup2, lookup3] = tools
+      assert warning =~ ~s("per_arity_fixture__new", "per_arity_fixture__lookup")
 
       assert new2.inputSchema.required == ["key", "value"]
       assert new4.inputSchema.required == ["a", "b", "c", "d"]
@@ -335,28 +444,32 @@ defmodule Descripex.MCPTest do
     end
 
     test "adjacent arities with separate declarations stay independent" do
-      [one, two] =
-        tools_for(~S"""
-        use Descripex
-        api(:f, "One.", params: [a: []])
-        def f(a), do: a
-        api(:f, "Two.", params: [a: [], b: []])
-        def f(a, b), do: {a, b}
-        """)
+      {[one, two], _warning} =
+        with_io(:stderr, fn ->
+          tools_for(~S"""
+          use Descripex
+          api(:f, "One.", params: [a: []])
+          def f(a), do: a
+          api(:f, "Two.", params: [a: [], b: []])
+          def f(a, b), do: {a, b}
+          """)
+        end)
 
       assert one.inputSchema.required == ["a"]
       assert two.inputSchema.required == ["a", "b"]
     end
 
     test "an unhinted default is optional among several declarations of one name" do
-      [two, three] =
-        tools_for(~S"""
-        use Descripex
-        api(:f, "Two.", params: [a: [], b: []])
-        def f(a, b \\ nil), do: {a, b}
-        api(:f, "Three.", params: [a: [], b: [], c: []])
-        def f(a, b, c), do: {a, b, c}
-        """)
+      {[two, three], _warning} =
+        with_io(:stderr, fn ->
+          tools_for(~S"""
+          use Descripex
+          api(:f, "Two.", params: [a: [], b: []])
+          def f(a, b \\ nil), do: {a, b}
+          api(:f, "Three.", params: [a: [], b: [], c: []])
+          def f(a, b, c), do: {a, b, c}
+          """)
+        end)
 
       assert two.inputSchema.required == ["a"]
       assert three.inputSchema.required == ["a", "b", "c"]
@@ -580,10 +693,19 @@ defmodule Descripex.MCPTest do
     end
   end
 
-  defp tools_for(body) do
+  defp tool_names(modules, opts), do: modules |> Descripex.MCP.tools(opts) |> Enum.map(& &1.name)
+
+  defp function_names(body, opts) do
+    for tool <- tools_for(body, opts) do
+      [_module, function] = String.split(tool.name, "__", parts: 2)
+      function
+    end
+  end
+
+  defp tools_for(body, opts \\ []) do
     name = Module.concat(__MODULE__, "Dynamic#{System.unique_integer([:positive])}")
     create_module(name, body)
-    Descripex.MCP.tools([name])
+    Descripex.MCP.tools([name], opts)
   end
 
   defp create_module(name, body) do

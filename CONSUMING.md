@@ -209,7 +209,7 @@ Descripex.describe("mcp")
     arity: 2,
     name: :tools,
     description: "Convert Descripex-annotated modules into MCP tool definitions.",
-    spec: "tools(\n  [module()],\n  keyword()\n) :: [map()]",
+    spec: "tools([module()],\n  name_style: :short | :full,\n  sanitize_names: boolean(),\n  on_collision: :warn | :raise\n) :: [map()]",
     defaults: 1
   }
 ]
@@ -230,11 +230,11 @@ Descripex.describe("mcp", :tools)
   name: :tools,
   opts: nil,
   description: "Convert Descripex-annotated modules into MCP tool definitions.",
-  spec: "tools(\n  [module()],\n  keyword()\n) :: [map()]",
+  spec: "tools([module()],\n  name_style: :short | :full,\n  sanitize_names: boolean(),\n  on_collision: :warn | :raise\n) :: [map()]",
   params: %{
     opts: %{
       default: [],
-      description: "Options: name_style (:short | :full)",
+      description: "Options: name_style (:short | :full), sanitize_names (boolean, default false), on_collision (:warn | :raise, default :warn)",
       kind: :value
     },
     modules: %{
@@ -265,20 +265,20 @@ Everything needed to call it is in that map:
 - **Both params are `kind: :value`** — you supply them directly, nothing has to be
   fetched from an external source first.
 - **Map key order is not argument order.** `params` is a map; read positional order
-  off `spec` (`tools([module()], keyword())`), not off the print order above.
+  off `spec` (`tools([module()], name_style: ...)`), not off the print order above.
 - **`modules` has no `default`** — required, first positional.
 - **`opts` has `default: []`** — optional, second positional. Combined with
   `arity: 2, defaults: 1`, the legal call shapes are `tools(modules)` and
   `tools(modules, opts)`.
 - **`opts` here is a positional param, not the `opts:` section** (`opts: nil` at the
   top level). So it is passed as an ordinary second argument, and its description
-  names the one key it accepts: `name_style` (`:short | :full`).
+  names the keys it accepts: `name_style`, `sanitize_names` and `on_collision`.
 - **`returns.type: :list`**, and `returns_example` shows one element's shape:
   `%{name:, description:, inputSchema:}`.
 - **`errors: nil`** — no declared error contract; a plain list comes back.
 - **`modules` carries a `schema`, `opts` does not.** Schemas are derived from the
   function's own `@spec` at runtime: `[module()]` folds to a JSON Schema array of
-  strings, while `keyword()` has no honest JSON Schema and is left unschema'd rather
+  strings, while a keyword list has no honest JSON Schema and is left unschema'd rather
   than given a guessed shape. A missing `schema` means "no machine-readable type
   available", never "any value goes" — fall back to `description` and `spec`.
   `Descripex.typeless_params/1` lists every such param across a module list, tagged
@@ -457,6 +457,25 @@ Descripex.MCP.tools([MyLib.Funding, MyLib.Risk])
 schemas you see at Level 3). `required` lists the mandatory params in `param_order` order; params
 with a default, or that a shorter arity of the function omits, are left out. Pass `name_style: :full` for fully-qualified tool names
 (`my_lib__funding__annualize`). Functions without `api()` annotations are skipped.
+
+Names keep Elixir's `!` and `?` by default. If your MCP client rejects them, pass
+`sanitize_names: true`; every name then matches `^[a-zA-Z0-9_-]{1,128}$`:
+
+```elixir
+Descripex.MCP.tools([MyLib.Store], sanitize_names: true)
+# store__fetch   => "store__fetch"
+# store__fetch!  => "store__fetch_bang"
+# store__valid?  => "store__valid_q"
+```
+
+Any other disallowed character becomes `_`, and names over 128 characters are cut and given a
+hash suffix. The mapping is one-way: to dispatch calls, build your name-to-function lookup with
+the same options rather than parsing the tool name.
+
+When several tools share a final name, all of them are returned and a warning lists the names.
+Pass `on_collision: :raise` to get an `ArgumentError` instead, e.g. in a test or at boot.
+`name_style: :full` resolves collisions between modules with the same short name
+(`V1.Funding` and `V2.Funding`), not between separately declared arities of one function.
 
 ## Quick Reference
 
