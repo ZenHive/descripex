@@ -77,30 +77,46 @@ defmodule Descripex do
       Module.register_attribute(__MODULE__, :descripex_api_declarations, accumulate: true)
       @before_compile Descripex
 
-      if unquote(namespace) do
-        @moduledoc namespace: unquote(namespace)
+      @on_definition Descripex
+
+      case unquote(namespace) do
+        value when value in [nil, false] -> :ok
+        namespace -> @moduledoc namespace: namespace
       end
     end
   end
 
-  @doc false
-  defmacro api(name, description, opts) do
-    opts = preprocess_schemas(opts)
+  @doc """
+  Documents the following public function and exposes its contract through `__api__/0`.
 
-    quote do
-      @descripex_api_declarations {unquote(name), unquote(description), unquote(opts)}
-      @doc Descripex.generate_doc(unquote(description), unquote(opts))
-      @doc hints: Descripex.build_hints(unquote(description), unquote(opts))
-    end
+  Pass a literal keyword list with positional `:params`, keyword `:opts`, a
+  `:returns` map, a `:returns_example`, known `:errors`, or `:composes_with`
+  function names. A `:schema` in a parameter, option or return declaration
+  is converted from type syntax to JSON Schema at compile time.
+
+      api(:double, "Double a number.", params: [x: [kind: :value, schema: integer()]])
+      def double(x), do: x * 2
+
+  A single declaration covers all public arities of the same name.
+  Place a separate declaration before each arity with a distinct contract.
+  `__api__/0` keeps source order and `__api__/1` returns the last match.
+  """
+  @spec api(atom(), String.t(), keyword()) :: Macro.t()
+  defmacro api(name, description, opts) do
+    declare_api(name, description, preprocess_schemas(opts), __CALLER__.line)
   end
 
-  @doc false
+  @doc """
+  Documents the following public function without additional contract fields.
+
+  Equivalent to `api(name, description, [])`. See `api/3` for contract options.
+
+      api(:ping, "Check availability.")
+      def ping, do: :pong
+  """
+  @spec api(atom(), String.t()) :: Macro.t()
   defmacro api(name, description) do
-    quote do
-      @descripex_api_declarations {unquote(name), unquote(description), []}
-      @doc Descripex.generate_doc(unquote(description), [])
-      @doc hints: Descripex.build_hints(unquote(description), [])
-    end
+    declare_api(name, description, [], __CALLER__.line)
   end
 
   @doc """
@@ -127,6 +143,7 @@ defmodule Descripex do
 
       for {name, opts} <- compile_time_method_defs() do
         emit_api(name, "Generated declaration", opts)
+        def unquote(name)(value), do: value
       end
   """
   @spec emit_api(atom(), String.t(), Macro.t()) :: Macro.t()
@@ -138,44 +155,83 @@ defmodule Descripex do
               "variable (e.g. for-comprehension) opts that the caller has pre-converted."
     end
 
-    quote do
-      @descripex_api_declarations {unquote(name), unquote(description), unquote(opts)}
-      @doc Descripex.generate_doc(unquote(description), unquote(opts))
-      @doc hints: Descripex.build_hints(unquote(description), unquote(opts))
+    declare_api(name, description, opts, __CALLER__.line)
+  end
+
+  @spec declare_api(Macro.t(), Macro.t(), Macro.t(), pos_integer()) :: Macro.t()
+  defp declare_api(name, description, opts, line) do
+    quote bind_quoted: [name: name, description: description, opts: opts, line: line] do
+      Descripex.__finish_api__(__MODULE__, __ENV__.file)
+      @descripex_current {name, description, opts, line}
+      @doc Descripex.generate_doc(description, opts)
+      @doc hints: Descripex.build_hints(description, opts)
+    end
+  end
+
+  @doc false
+  @spec __on_definition__(Macro.Env.t(), atom(), atom(), list(), list(), term()) :: :ok
+  def __on_definition__(env, kind, name, args, _guards, _body) do
+    case Module.delete_attribute(env.module, :descripex_current) do
+      nil ->
+        :ok
+
+      {declared, description, opts, line} ->
+        arity = if kind == :def and name == declared, do: length(args)
+        Module.put_attribute(env.module, :descripex_api_declarations, {declared, description, opts, line, arity})
+    end
+  end
+
+  @doc false
+  @spec __finish_api__(module(), String.t() | nil) :: :ok
+  def __finish_api__(module, file) do
+    case Module.delete_attribute(module, :descripex_current) do
+      nil ->
+        :ok
+
+      {name, description, opts, line} ->
+        if file do
+          IO.warn("stacked api() overwrites the unconsumed @doc for :#{name}", file: file, line: line)
+        end
+
+        Module.put_attribute(module, :descripex_api_declarations, {name, description, opts, line, nil})
     end
   end
 
   @doc false
   defmacro __before_compile__(env) do
-    declarations = Module.get_attribute(env.module, :descripex_api_declarations)
+    __finish_api__(env.module, nil)
     defs = Module.definitions_in(env.module, :def)
-    table = build_api_functions_table(declarations, defs)
-    moduledoc = Module.get_attribute(env.module, :moduledoc)
-    updated_moduledoc = append_api_table_to_moduledoc(moduledoc, table)
 
-    for {name, _desc, opts} <- declarations do
-      validate_declaration!(env, name, opts, defs)
-    end
+    declarations =
+      env.module
+      |> Module.get_attribute(:descripex_api_declarations)
+      |> Enum.reverse()
+      |> bind_arities(env, defs)
 
-    # Propagate @doc hints: to ALL arities of each declared function.
-    # The api() macro sets @doc hints: which is consumed by the next def (min arity).
-    # For multi-arity functions, higher arities miss the hints in the BEAM docs chunk.
-    # This directly updates the compiler's internal doc entries before the chunk is assembled.
-    propagate_hints_to_all_arities(env.module, declarations, defs)
-
-    # Build entries at compile time (without specs — can't access own specs yet)
     api_entries =
-      Enum.map(declarations, fn {name, description, opts} ->
-        {arity, defaults} = find_arity_and_defaults(name, defs)
+      Enum.map(declarations, fn {name, description, opts, line, arities} ->
+        {arity, defaults} = Enum.max(arities)
+        caller = %{env | line: line}
+        validate_declaration!(caller, name, opts, arities, defs)
+        hints = build_hints(description, opts)
+        propagate_hints(caller, name, arities, hints)
 
         %{
           name: name,
           arity: arity,
           defaults: defaults,
           param_order: build_param_order(opts),
-          hints: build_hints(description, opts)
+          hints: hints
         }
       end)
+
+    updated_moduledoc =
+      if declarations == [] do
+        false
+      else
+        moduledoc = Module.get_attribute(env.module, :moduledoc)
+        append_api_table_to_moduledoc(moduledoc, build_api_functions_table(declarations))
+      end
 
     quote do
       unquote(write_moduledoc_quote(updated_moduledoc))
@@ -189,7 +245,7 @@ defmodule Descripex do
       @doc false
       @spec __api__(atom()) :: map() | nil
       def __api__(name) do
-        Enum.find(__api__(), &(&1.name == name))
+        __api__() |> Enum.reverse() |> Enum.find(&(&1.name == name))
       end
     end
   end
@@ -466,10 +522,9 @@ defmodule Descripex do
     lines =
       Enum.map(params, fn {name, details} ->
         desc = Keyword.get(details, :description, "")
-        default = Keyword.get(details, :default)
         kind = Keyword.get(details, :kind)
 
-        suffix = build_param_suffix(kind, default)
+        suffix = build_param_suffix(kind, Keyword.fetch(details, :default))
         "  * `#{name}` - #{escape_doc(desc)}#{suffix}"
       end)
 
@@ -482,8 +537,7 @@ defmodule Descripex do
     lines =
       Enum.map(opt_params, fn {name, details} ->
         desc = Keyword.get(details, :description, "")
-        default = Keyword.get(details, :default)
-        default_str = if default == nil, do: "", else: " (default: `#{inspect(default)}`)"
+        default_str = build_param_suffix(nil, Keyword.fetch(details, :default))
         "  * `#{name}` - #{escape_doc(desc)}#{default_str}"
       end)
 
@@ -548,8 +602,12 @@ defmodule Descripex do
   end
 
   defp build_param_suffix(kind, default) do
-    parts = []
-    parts = if default == nil, do: parts, else: ["default: `#{inspect(default)}`" | parts]
+    parts =
+      case default do
+        :error -> []
+        {:ok, value} -> ["default: `#{inspect(value)}`"]
+      end
+
     parts = if kind, do: [Atom.to_string(kind) | parts], else: parts
 
     case parts do
@@ -646,7 +704,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # Fills `hints.params.<name>.schema` for kind:value params that lack an explicit
   # typespec-derived schema, sourcing the type from the function's own @spec.
   # Positional params map 1:1 to spec argument positions via param_order. Types
@@ -675,7 +732,6 @@ defmodule Descripex do
 
   defp fill_param_schemas_from_spec(entry, _specs), do: entry
 
-  @doc false
   # Fills `hints.opts.<name>.schema` for opts that lack an explicit schema:, using
   # the declared `type:` atom as the source (opts live inside the function's final
   # keyword arg, so @spec carries no per-opt type to infer from — unlike params).
@@ -688,7 +744,6 @@ defmodule Descripex do
 
   defp fill_opt_schemas_from_type(entry), do: entry
 
-  @doc false
   @spec maybe_put_opt_schema(map()) :: map()
   defp maybe_put_opt_schema(details) do
     with false <- Map.has_key?(details, :schema),
@@ -701,7 +756,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # Maps an opt's declared `type:` atom to the type AST json_spec converts. Types
   # json_spec can't express bare (:list, :list_or_map, :tuple) return nil and are
   # left unschema'd rather than emitting a guessed shape — matching the params path.
@@ -716,7 +770,6 @@ defmodule Descripex do
   defp opt_type_to_ast(:map), do: {:map, [], []}
   defp opt_type_to_ast(_other), do: nil
 
-  @doc false
   # Extracts the positional argument type ASTs (Elixir quoted form) from a
   # function's first @spec clause, handling the optional `when` guard wrapper.
   @spec spec_arg_asts(atom(), arity(), map()) :: [Macro.t()]
@@ -734,7 +787,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # Converts a type AST to JSON Schema, skipping types with no usable JSON Schema
   # meaning. `classify_convert/1` carries the two skip reasons apart.
   @spec safe_convert(Macro.t()) :: {:ok, map()} | :skip
@@ -745,7 +797,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # Same conversion as `safe_convert/1`, but keeps WHY a type went unschema'd:
   #
   #   * `:no_type_info` — json_spec converted it to the constraint-free `{}`
@@ -759,7 +810,6 @@ defmodule Descripex do
   @spec classify_convert(Macro.t()) :: {:ok, map()} | {:skip, :no_type_info | :unconvertible}
   defp classify_convert(ast), do: ast |> normalize_type_ast() |> convert_type()
 
-  @doc false
   # Tries json_spec on the WHOLE type first. That order is load-bearing, not an
   # optimization: json_spec already converts the all-atom union (`:buy | :sell`
   # -> enum) and the nullable union (`T | nil`), and in both cases the individual
@@ -774,7 +824,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   @spec direct_convert(Macro.t()) :: {:ok, map()} | {:skip, :no_type_info | :unconvertible}
   defp direct_convert(ast) do
     # JSONSpec.convert/1 always returns a map (`{}` for type-info-free term()/any()),
@@ -793,7 +842,6 @@ defmodule Descripex do
       {:skip, :unconvertible}
   end
 
-  @doc false
   # Structural fallback for types json_spec rejects wholesale but that JSON Schema
   # can still express once taken apart. Only two shapes qualify; everything else
   # stays skipped rather than shipping a guessed schema.
@@ -809,7 +857,6 @@ defmodule Descripex do
   defp decompose_convert({:list, _meta, [elem]}), do: convert_array(elem)
   defp decompose_convert(_other), do: {:skip, :unconvertible}
 
-  @doc false
   # Unions nest right-associatively in the AST (`a | (b | c)`); flatten to a list.
   @spec union_members(Macro.t()) :: [Macro.t()]
   defp union_members(ast), do: ast |> collect_union_members([]) |> Enum.reverse()
@@ -821,7 +868,6 @@ defmodule Descripex do
 
   defp collect_union_members(other, acc), do: [other | acc]
 
-  @doc false
   # A union json_spec rejected wholesale. Convert every remaining member: if they
   # all agree, that shared schema is exact — `atom()` and `String.t()` both convert
   # to `%{"type" => "string"}`, so folding `atom() | String.t()` is lossless because
@@ -842,14 +888,12 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # One distinct member schema means the union collapses exactly; more than one
   # means `anyOf`, which expresses it losslessly.
   @spec union_schema([map()]) :: {:ok, map()}
   defp union_schema([single]), do: {:ok, single}
   defp union_schema(many), do: {:ok, %{"anyOf" => many}}
 
-  @doc false
   # `[T]` / `list(T)` whose ELEMENT type json_spec choked on, e.g.
   # `[atom() | String.t()]`. The list form itself is supported, so rebuild it
   # around the folded element schema.
@@ -861,7 +905,6 @@ defmodule Descripex do
     end
   end
 
-  @doc false
   # Normalizes a spec-derived type AST into shapes json_spec accepts, before any
   # conversion is attempted. Two rewrites, both pure AST-to-AST:
   #
@@ -905,72 +948,120 @@ defmodule Descripex do
 
   # --- Compile-time helpers ---
 
-  defp find_arity_and_defaults(name, defs) do
-    matching = Enum.filter(defs, fn {def_name, _} -> def_name == name end)
+  @spec bind_arities(list(), Macro.Env.t(), list()) :: list()
+  defp bind_arities(declarations, env, defs) do
+    by_name = Enum.group_by(declarations, &elem(&1, 0), &elem(&1, 4))
+    definitions = Enum.group_by(defs, &elem(&1, 0), &elem(&1, 1))
 
-    case matching do
-      [] ->
-        {0, 0}
+    available =
+      Map.new(by_name, fn {name, claims} ->
+        all = explicit_arities(env.module, name, Map.get(definitions, name, []))
+        free = all |> Map.drop(claims) |> Enum.sort()
+        {name, {all, free}}
+      end)
 
-      arities ->
-        max_arity = arities |> Enum.map(&elem(&1, 1)) |> Enum.max()
-        min_arity = arities |> Enum.map(&elem(&1, 1)) |> Enum.min()
-        {max_arity, max_arity - min_arity}
-    end
+    {bound, _} =
+      Enum.map_reduce(declarations, available, fn {name, description, opts, line, claim}, remaining ->
+        {all, free} = Map.fetch!(remaining, name)
+
+        if map_size(all) == 0 do
+          raise CompileError,
+            file: env.file,
+            line: line,
+            description: "api declaration for :#{name} has no matching def"
+        end
+
+        {arities, rest} = bind_declaration(by_name[name], claim, all, free)
+        {{name, description, opts, line, arities}, Map.put(remaining, name, {all, rest})}
+      end)
+
+    bound
   end
 
-  # Propagates @doc hints: metadata to all arities of each api()-declared function.
-  # Uses the compiler's internal ETS doc table to inject hints before the BEAM docs chunk
-  # is assembled. Without this, only the first arity (immediately after api()) gets hints.
-  defp propagate_hints_to_all_arities(module, declarations, defs) do
-    {set, _bag} = :elixir_module.data_tables(module)
+  @spec bind_declaration(list(), arity() | nil, map(), list()) :: {map(), list()}
+  defp bind_declaration([_], _, all, _), do: {all, []}
+  defp bind_declaration(_, nil, _, [next | rest]), do: {Map.new([next]), rest}
+  # Same-arity duplicates remain valid when there is no separate definition left.
+  defp bind_declaration(_, nil, all, []), do: {Map.new([Enum.max(all)]), []}
+  defp bind_declaration(_, claim, all, free), do: {Map.take(all, [claim]), free}
 
-    for {name, description, opts} <- declarations,
-        {^name, arity} <- defs do
-      inject_hints_into_doc_entry(set, name, arity, build_hints(description, opts))
-    end
+  # The compiler emits a forwarding definition per default argument, without
+  # its own doc row. Count those wrappers even for defs generated before use.
+  @spec explicit_arities(module(), atom(), [arity()]) :: map()
+  defp explicit_arities(module, name, arities) do
+    {explicit, _} =
+      arities
+      |> Enum.sort()
+      |> Enum.reduce({%{}, 0}, fn arity, {explicit, defaults} ->
+        {:v1, :def, meta, _} = Module.get_definition(module, {name, arity}, skip_clauses: true)
+
+        if meta[:context] == :elixir_def do
+          {explicit, defaults + 1}
+        else
+          {Map.put(explicit, arity, defaults), 0}
+        end
+      end)
+
+    explicit
   end
 
-  defp inject_hints_into_doc_entry(set, name, arity, hints) do
+  @spec propagate_hints(Macro.Env.t(), atom(), map(), map()) :: :ok
+  defp propagate_hints(env, name, arities, hints) do
+    if Code.get_compiler_option(:docs) do
+      {set, _bag} = :elixir_module.data_tables(env.module)
+
+      Enum.each(arities, fn {arity, _} ->
+        inject_hints_into_doc_entry(env, set, {name, arity}, hints)
+      end)
+    end
+
+    :ok
+  end
+
+  @spec inject_hints_into_doc_entry(Macro.Env.t(), :ets.table(), {atom(), arity()}, map()) :: true
+  defp inject_hints_into_doc_entry(env, set, {name, arity}, hints) do
     key = {:function, name, arity}
 
     case :ets.lookup(set, key) do
-      [{^key, ann, line, sig, doc, meta}] ->
+      [{^key, ann, line, sig, doc, meta}] when is_map(meta) ->
         :ets.insert(set, {key, ann, line, sig, doc, Map.put(meta, :hints, hints)})
 
       _ ->
-        :ok
+        raise CompileError,
+          file: env.file,
+          line: env.line,
+          description: "unexpected compiler doc entry for #{name}/#{arity}"
     end
   end
 
   # --- Compile-time validation ---
 
-  defp validate_declaration!(env, name, opts, defs) do
-    matching = Enum.filter(defs, fn {def_name, _arity} -> def_name == name end)
+  @spec validate_declaration!(Macro.Env.t(), atom(), keyword(), map(), list()) :: :ok
+  defp validate_declaration!(env, name, opts, arities, defs) do
+    validate_composes_with!(env, name, opts, defs)
+    declared_names = Keyword.keys(Keyword.get(opts, :params, []))
+    {arity, _} = Enum.max(arities)
 
-    if Enum.empty?(matching) do
+    if length(declared_names) > arity do
       raise CompileError,
         file: env.file,
-        line: 0,
-        description: "api declaration for :#{name} has no matching def"
+        line: env.line,
+        description:
+          "api :#{name} declares #{length(declared_names)} params but def #{name}/#{arity} accepts only #{arity}"
     end
 
-    validate_composes_with!(env, name, opts, defs)
+    if declared_names != [] do
+      all_clause_names =
+        for {arity, _} <- arities,
+            {:v1, :def, _, clauses} = Module.get_definition(env.module, {name, arity}),
+            clause <- clauses do
+          extract_clause_param_names(clause)
+        end
 
-    declared_params = Keyword.get(opts, :params, [])
-
-    if declared_params != [] do
-      # Collect clauses from ALL arities to handle both defaults and true multi-arity
-      all_clauses =
-        Enum.flat_map(matching, fn {_, arity} ->
-          {:v1, :def, _meta, clauses} = Module.get_definition(env.module, {name, arity})
-          clauses
-        end)
-
-      all_clause_names = Enum.map(all_clauses, &extract_clause_param_names/1)
-      declared_names = Keyword.keys(declared_params)
       validate_param_match!(env, name, declared_names, all_clause_names)
     end
+
+    :ok
   end
 
   # Validates intra-module function composition declarations for api/3.
@@ -985,14 +1076,14 @@ defmodule Descripex do
         else
           raise CompileError,
             file: env.file,
-            line: 0,
+            line: env.line,
             description: "api :#{name} composes_with function :#{composed_name} has no matching def in module"
         end
 
       invalid ->
         raise CompileError,
           file: env.file,
-          line: 0,
+          line: env.line,
           description: "api :#{name} composes_with entries must be atoms, got: #{inspect(invalid)}"
     end)
   end
@@ -1037,7 +1128,7 @@ defmodule Descripex do
   defp raise_param_mismatch!(env, name, declared, idx, actual) do
     raise CompileError,
       file: env.file,
-      line: 0,
+      line: env.line,
       description:
         "api :#{name} param :#{declared} at position #{idx} " <>
           "doesn't match def param :#{actual}"
@@ -1061,10 +1152,10 @@ defmodule Descripex do
     end
   end
 
-  defp build_api_functions_table(declarations, defs) do
+  defp build_api_functions_table(declarations) do
     rows =
-      Enum.map(declarations, fn {name, description, opts} ->
-        {arity, _defaults} = find_arity_and_defaults(name, defs)
+      Enum.map(declarations, fn {name, description, opts, _line, arities} ->
+        {arity, _defaults} = Enum.max(arities)
         param_kinds = format_param_kinds(Keyword.get(opts, :params, []))
 
         "| `#{name}` | #{arity} | #{escape_table_cell(description)} | #{param_kinds} |"

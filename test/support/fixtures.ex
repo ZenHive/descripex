@@ -235,3 +235,25 @@ defmodule Descripex.Test.SpecUnionFixture do
 
   def untyped(_value), do: :ok
 end
+
+defmodule Descripex.Test.PerArityFixture do
+  @moduledoc "Distinct contracts for non-contiguous arities."
+  use Descripex
+
+  api(:new, "Build from a pair.", params: [key: [], value: []])
+  @spec new(atom(), integer()) :: tuple()
+  def new(key, value), do: {key, value}
+
+  api(:new, "Build from four fields.", params: [a: [], b: [], c: [], d: []])
+  @spec new(integer(), integer(), integer(), integer()) :: tuple()
+  def new(a, b, c, d), do: {a, b, c, d}
+
+  api(:lookup, "Look up a key.", params: [key: [], fallback: [default: nil]])
+  @spec lookup(atom(), term()) :: tuple()
+  def lookup(key, fallback \\ nil)
+  def lookup(key, fallback), do: {key, fallback}
+
+  api(:lookup, "Look up a scoped key.")
+  @spec lookup(atom(), term(), atom()) :: tuple()
+  def lookup(key, fallback, scope), do: {key, fallback, scope}
+end

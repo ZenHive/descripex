@@ -1,21 +1,22 @@
 defmodule DescripexTest do
   use ExUnit.Case, async: true
 
-  # Test env has docs: false. Temporarily enable docs, compile, extract Docs chunk.
-  @doc false
-  defp compile_and_fetch_docs(code) do
-    prev = Code.compiler_options(docs: true)
-
-    try do
-      [{_module, binary}] = Code.compile_string(code)
-      {:ok, {_, [{~c"Docs", docs_bin}]}} = :beam_lib.chunks(binary, [~c"Docs"])
-      :erlang.binary_to_term(docs_bin)
-    after
-      Code.compiler_options(docs: prev[:docs])
-    end
+  # Mix disables docs after test_helper runs. Compile docs on an isolated BEAM
+  # so asynchronous tests never change the VM-wide compiler options.
+  setup_all do
+    {:ok, peer, _} = :peer.start(%{connection: :standard_io, args: [~c"-pa" | :code.get_path()]})
+    on_exit(fn -> :peer.stop(peer) end)
+    Process.register(peer, __MODULE__.Docs)
+    {:ok, _} = :peer.call(peer, Application, :ensure_all_started, [:elixir])
+    :ok
   end
 
-  @doc false
+  defp compile_and_fetch_docs(code) do
+    [{_module, binary}] = :peer.call(__MODULE__.Docs, Code, :compile_string, [code])
+    {:ok, {_, [{~c"Docs", docs_bin}]}} = :beam_lib.chunks(binary, [~c"Docs"])
+    :erlang.binary_to_term(docs_bin)
+  end
+
   defp find_func_doc(docs, name, arity) do
     {:docs_v1, _, _, _, _, _, func_docs} = docs
 
@@ -25,7 +26,6 @@ defmodule DescripexTest do
     end)
   end
 
-  @doc false
   defp contract_literal(doc_text) do
     case Regex.run(
            ~r/```elixir\n# descripex:contract\n(?<contract>[\s\S]*?)\n```/,
@@ -37,7 +37,6 @@ defmodule DescripexTest do
     end
   end
 
-  @doc false
   defp parse_contract(doc_text) do
     literal = contract_literal(doc_text)
     assert {:ok, ast} = Code.string_to_quoted(literal)
@@ -45,7 +44,6 @@ defmodule DescripexTest do
     contract
   end
 
-  @doc false
   defp moduledoc_text(docs) do
     {:docs_v1, _, _, _, moduledoc, _, _} = docs
 
@@ -89,7 +87,7 @@ defmodule DescripexTest do
       desc = Enum.find(funcs, &(&1.name == :describe))
       assert desc
       assert desc.arity == 3
-      assert desc.defaults == 2
+      assert desc.defaults == 0
     end
 
     test "describe(:manifest, :build) returns Level 3 detail" do
@@ -133,7 +131,7 @@ defmodule DescripexTest do
       desc = hd(entries)
       assert desc.name == :describe
       assert desc.arity == 3
-      assert desc.defaults == 2
+      assert desc.defaults == 0
       assert is_binary(desc.spec)
       assert Map.has_key?(desc.hints.params, :modules)
       assert Map.has_key?(desc.hints.params, :mod_or_short)
@@ -338,11 +336,6 @@ defmodule DescripexTest do
 
       assert emit_text == api_text
       assert emit_hints == api_hints
-    after
-      :code.purge(ApiLiteral)
-      :code.delete(ApiLiteral)
-      :code.purge(EmitLiteral)
-      :code.delete(EmitLiteral)
     end
 
     test "compile-time validation fires for emit_api/3 (wrong param name raises)" do
@@ -406,9 +399,6 @@ defmodule DescripexTest do
       assert hints.description == "Says hello."
       assert hints.params.name.kind == :value
       assert hints.returns.type == :string
-    after
-      :code.purge(DocGenBasic)
-      :code.delete(DocGenBasic)
     end
 
     test "generates @doc with opts section" do
@@ -442,9 +432,6 @@ defmodule DescripexTest do
 
       assert %{hints: hints} = metadata
       assert hints.opts.threshold.type == :float
-    after
-      :code.purge(DocGenOpts)
-      :code.delete(DocGenOpts)
     end
 
     test "escapes curly braces in descriptions to avoid ExDoc IAL warnings" do
@@ -486,9 +473,6 @@ defmodule DescripexTest do
 
       assert metadata.hints.returns.description ==
                "{:ok, %{current, history}} or `{:error, :invalid}`"
-    after
-      :code.purge(DocGenBraces)
-      :code.delete(DocGenBraces)
     end
 
     test "description-only api generates minimal doc" do
@@ -510,9 +494,6 @@ defmodule DescripexTest do
       assert doc_text =~ "# descripex:contract"
       assert parse_contract(doc_text) == %{}
       assert %{hints: %{description: "Does nothing."}} = metadata
-    after
-      :code.purge(DocGenMinimal)
-      :code.delete(DocGenMinimal)
     end
 
     test "appends parseable contract block after human-readable sections" do
@@ -559,9 +540,6 @@ defmodule DescripexTest do
       assert contract.errors == [:timeout, not_found: "Symbol not available"]
 
       assert metadata.hints.description == "Quote a price."
-    after
-      :code.purge(DocGenContract)
-      :code.delete(DocGenContract)
     end
 
     test "renders returns_example in doc text, hints, and contract" do
@@ -589,9 +567,6 @@ defmodule DescripexTest do
 
       assert metadata.hints.returns_example == {:ok, %{rate: 10.95}}
       assert contract.returns_example == {:ok, %{rate: 10.95}}
-    after
-      :code.purge(DocGenReturnsExample)
-      :code.delete(DocGenReturnsExample)
     end
 
     test "renders returns section when only returns_example is provided" do
@@ -615,9 +590,6 @@ defmodule DescripexTest do
       assert doc_text =~ "```elixir\n{:error, :timeout}\n```"
       assert metadata.hints.returns_example == {:error, :timeout}
       assert contract.returns_example == {:error, :timeout}
-    after
-      :code.purge(DocGenReturnsExampleOnly)
-      :code.delete(DocGenReturnsExampleOnly)
     end
 
     test "does not render returns example when returns_example is absent" do
@@ -640,9 +612,6 @@ defmodule DescripexTest do
       refute doc_text =~ "### Example"
       refute Map.has_key?(metadata.hints, :returns_example)
       refute Map.has_key?(contract, :returns_example)
-    after
-      :code.purge(DocGenNoReturnsExample)
-      :code.delete(DocGenNoReturnsExample)
     end
 
     test "renders composes_with in doc text, hints, and contract" do
@@ -671,9 +640,6 @@ defmodule DescripexTest do
       assert doc_text =~ "  * `persist`"
       assert metadata.hints.composes_with == [:normalize, :persist]
       assert contract.composes_with == [:normalize, :persist]
-    after
-      :code.purge(DocGenComposesWith)
-      :code.delete(DocGenComposesWith)
     end
   end
 
@@ -710,9 +676,6 @@ defmodule DescripexTest do
       assert hints.params.depth.kind == :value
       assert hints.params.depth.default == 10
       assert hints.returns.type == :float
-    after
-      :code.purge(DocCoexistManual)
-      :code.delete(DocCoexistManual)
     end
 
     test "api() without subsequent manual @doc writes both slots" do
@@ -738,9 +701,6 @@ defmodule DescripexTest do
       assert %{hints: hints} = metadata
       assert hints.description == "Health check."
       assert hints.returns.type == :atom
-    after
-      :code.purge(DocCoexistDefault)
-      :code.delete(DocCoexistDefault)
     end
   end
 
@@ -768,9 +728,6 @@ defmodule DescripexTest do
       assert %{hints: %{params: params}} = metadata
       assert Map.has_key?(params, :name)
       assert Map.has_key?(params, :enthusiasm)
-    after
-      :code.purge(ValidDefaults)
-      :code.delete(ValidDefaults)
     end
 
     test "multi-clause function validates against clause with named params" do
@@ -792,9 +749,6 @@ defmodule DescripexTest do
       {_, _, _, _, metadata} = find_func_doc(docs, :process, 1)
 
       assert %{hints: %{params: %{items: _}}} = metadata
-    after
-      :code.purge(ValidMultiClause)
-      :code.delete(ValidMultiClause)
     end
 
     test "multi-arity function validates against matching arity clause" do
@@ -816,9 +770,6 @@ defmodule DescripexTest do
       # api() attaches hints to the immediately following def (arity 1)
       {_, _, _, _, metadata} = find_func_doc(docs, :fetch, 1)
       assert %{hints: %{params: %{list: _}}} = metadata
-    after
-      :code.purge(ValidMultiArity)
-      :code.delete(ValidMultiArity)
     end
 
     test "multi-arity with different param names at same position compiles" do
@@ -842,9 +793,6 @@ defmodule DescripexTest do
       # but validates declared params against arity-2 clause successfully
       {_, _, _, _, metadata} = find_func_doc(docs, :convert, 1)
       assert %{hints: %{params: %{map: _, key: _}}} = metadata
-    after
-      :code.purge(ValidMultiArityDiffNames)
-      :code.delete(ValidMultiArityDiffNames)
     end
 
     test "multi-arity reports max arity in __api__/0" do
@@ -890,9 +838,6 @@ defmodule DescripexTest do
 
       {_, _, _, _, metadata} = find_func_doc(docs, :greet, 2)
       assert %{hints: %{params: %{name: _}}} = metadata
-    after
-      :code.purge(MultiArityDefaults)
-      :code.delete(MultiArityDefaults)
     end
 
     test "namespace appears in moduledoc metadata" do
@@ -909,9 +854,6 @@ defmodule DescripexTest do
 
       {:docs_v1, _, _, _, _, moduledoc_meta, _} = docs
       assert moduledoc_meta[:namespace] == "/testing"
-    after
-      :code.purge(ValidNamespace)
-      :code.delete(ValidNamespace)
     end
 
     test "raises CompileError for missing function" do
@@ -970,9 +912,6 @@ defmodule DescripexTest do
 
       {_, _, _, _, metadata} = find_func_doc(docs, :execute, 1)
       assert metadata.hints.composes_with == [:normalize, :persist]
-    after
-      :code.purge(ValidComposesWith)
-      :code.delete(ValidComposesWith)
     end
 
     test "raises CompileError when composes_with references missing function" do
@@ -1016,6 +955,218 @@ defmodule DescripexTest do
     end
   end
 
+  describe "declaration binding" do
+    alias Descripex.Test.PerArityFixture
+
+    test "keeps separate contracts, real defaults and declaration order" do
+      entries = PerArityFixture.__api__()
+
+      assert Enum.map(entries, &{&1.name, &1.arity, &1.defaults}) ==
+               [{:new, 2, 0}, {:new, 4, 0}, {:lookup, 2, 1}, {:lookup, 3, 0}]
+
+      [pair, four, _, scoped] = entries
+      assert pair.param_order == [:key, :value]
+      assert four.param_order == [:a, :b, :c, :d]
+      assert PerArityFixture.__api__(:new) == four
+      assert PerArityFixture.__api__(:lookup) == scoped
+
+      docs = Code.fetch_docs(PerArityFixture)
+      assert find_func_doc(docs, :new, 3) == nil
+      rows = docs |> moduledoc_text() |> String.split("\n") |> Enum.filter(&String.starts_with?(&1, "| `"))
+
+      assert rows ==
+               Enum.map(entries, fn entry ->
+                 "| `#{entry.name}` | #{entry.arity} | #{entry.hints.description} | - |"
+               end)
+
+      for entry <- entries do
+        {_, _, _, %{"en" => prose}, %{hints: hints}} = find_func_doc(docs, entry.name, entry.arity)
+        assert String.starts_with?(prose, entry.hints.description)
+        assert hints == Descripex.normalize_for_doc_compare(entry.hints)
+      end
+    end
+
+    test "reports excess params at the declaration even with a larger overload" do
+      error =
+        assert_raise CompileError, ~r/declares 2 params but def run\/1 accepts only 1/, fn ->
+          Code.compile_string("""
+          defmodule ExcessParams do
+            use Descripex
+            api(:run, "One", params: [x: [], y: []])
+            def run(x), do: x
+            api(:run, "Two")
+            def run(x, y), do: {x, y}
+          end
+          """)
+        end
+
+      assert error.line == 3
+    end
+
+    test "stacked declarations warn at the overwritten line and bind later definitions" do
+      {entries, warning} =
+        ExUnit.CaptureIO.with_io(:stderr, fn ->
+          [{module, _}] =
+            Code.compile_string(
+              """
+              defmodule StackedApi do
+                use Descripex
+                api(:one, "One")
+                api(:two, "Two")
+                def one(x, y \\\\ nil), do: {x, y}
+                def two, do: 2
+              end
+              """,
+              "stacked.ex"
+            )
+
+          module.__api__()
+        end)
+
+      assert warning =~ "stacked api() overwrites the unconsumed @doc for :one"
+      assert warning =~ "stacked.ex:3"
+      assert [%{name: :one, arity: 2, defaults: 1}, %{name: :two, arity: 0}] = entries
+    after
+      :code.purge(StackedApi)
+      :code.delete(StackedApi)
+    end
+
+    test "binds child_spec generated before the declaration" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule GeneratedChild do
+          use Descripex
+          use GenServer
+          @impl true
+          def init(state), do: {:ok, state}
+          api(:child_spec, "Build a child.", params: [init_arg: []])
+        end
+        """)
+
+      assert {_, _, _, _, %{hints: %{description: "Build a child."}}} = find_func_doc(docs, :child_spec, 1)
+    end
+
+    test "a private helper before a definition leaves other declarations' arities intact" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule HelperBefore do
+          use Descripex
+          api(:run, "One")
+          defp helper(x), do: x
+          def run(x), do: helper(x)
+          api(:run, "Two")
+          def run(x, y), do: {x, y}
+        end
+        """)
+
+      assert {_, _, _, _, %{hints: %{description: "One"}}} = find_func_doc(docs, :run, 1)
+      assert {_, _, _, _, %{hints: %{description: "Two"}}} = find_func_doc(docs, :run, 2)
+      assert moduledoc_text(docs) =~ "| `run` | 1 | One |"
+    end
+
+    test "unbound declarations share only the arities left after direct matches" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule UnclaimedArities do
+          use Descripex
+          def run(x), do: x
+          def run(x, y, z), do: {x, y, z}
+          api(:run, "One")
+          @doc "Helper"
+          def unrelated, do: :ok
+          api(:run, "Two")
+          def run(x, y), do: {x, y}
+          api(:run, "Three")
+        end
+        """)
+
+      for {arity, description} <- [{1, "One"}, {2, "Two"}, {3, "Three"}] do
+        assert {_, _, _, _, %{hints: %{description: ^description}}} = find_func_doc(docs, :run, arity)
+      end
+    end
+
+    test "a single declaration covers arities separated by a private helper" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule HelperBetween do
+          use Descripex
+          api(:run, "Both")
+          def run(x), do: helper(x)
+          defp helper(x), do: x
+          def run(x, y), do: {x, y}
+        end
+        """)
+
+      for arity <- 1..2 do
+        assert {_, _, _, _, %{hints: %{description: "Both"}}} = find_func_doc(docs, :run, arity)
+      end
+
+      assert moduledoc_text(docs) =~ "| `run` | 2 | Both |"
+    end
+
+    test "rejects unexpected compiler doc rows" do
+      assert_raise CompileError, ~r/unexpected compiler doc entry for run\/0/, fn ->
+        compile_and_fetch_docs("""
+        defmodule UnexpectedDoc do
+          use Descripex
+          api(:run, "Run")
+          def run, do: :ok
+          {set, _} = :elixir_module.data_tables(__MODULE__)
+          :ets.insert(set, {{:function, :run, 0}, :unexpected})
+        end
+        """)
+      end
+    end
+
+    test "evaluates descriptions and options once" do
+      Code.compile_string("""
+      defmodule SingleEvaluation do
+        use Descripex
+        api(:ping, (send(self(), :ping); "Ping"))
+        def ping, do: :pong
+        api(:run, (send(self(), :description); "Run"),
+          params: [x: [default: (send(self(), :param); nil)]], opts: [flag: [default: nil]])
+        def run(x), do: x
+        emit_api(:other, (send(self(), :other); "Other"), (send(self(), :opts); []))
+        def other, do: :ok
+      end
+      """)
+
+      for tag <- [:ping, :description, :param, :other, :opts] do
+        assert_received ^tag
+        refute_received ^tag
+      end
+    after
+      :code.purge(SingleEvaluation)
+      :code.delete(SingleEvaluation)
+    end
+
+    test "renders explicit nil defaults in both sections" do
+      prose =
+        Descripex.generate_doc("Run",
+          params: [x: [description: "Input", default: nil]],
+          opts: [flag: [description: "Flag", default: nil]]
+        )
+
+      assert prose =~ "`x` - Input (default: `nil`)"
+      assert prose =~ "`flag` - Flag (default: `nil`)"
+    end
+
+    test "namespace works without imported if and empty modules keep their docs" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule EmptyApi do
+          import Kernel, except: [if: 2]
+          use Descripex, namespace: "/empty"
+          @moduledoc "Empty."
+        end
+        """)
+
+      assert moduledoc_text(docs) == "Empty."
+      assert {:docs_v1, _, _, _, _, %{namespace: "/empty"}, _} = docs
+    end
+  end
+
   describe "multi-arity BEAM docs chunk behavior" do
     test "all arities have hints in BEAM docs chunk for 2-arity function" do
       docs =
@@ -1038,9 +1189,6 @@ defmodule DescripexTest do
         {_, _, _, _, meta} = find_func_doc(docs, :greet, arity)
         assert %{hints: %{params: %{name: _}}} = meta, "greet/#{arity} missing hints"
       end
-    after
-      :code.purge(MultiArityHintsChunk)
-      :code.delete(MultiArityHintsChunk)
     end
 
     test "all arities have hints in BEAM docs chunk for 3-arity function" do
@@ -1069,9 +1217,6 @@ defmodule DescripexTest do
         assert hints.description == "Say hello."
         assert hints.params.name.kind == :value
       end
-    after
-      :code.purge(MultiArityHints3)
-      :code.delete(MultiArityHints3)
     end
 
     test "__api__/0 reports max arity with correct hints for true multi-arity" do
@@ -1117,9 +1262,9 @@ defmodule DescripexTest do
               snapshot: [kind: :exchange_data, description: "Orderbook snapshot"]
             ]
 
-          api :ping, "Health check."
-
           def quote(_symbol, _snapshot), do: {:ok, 1.0}
+
+          api :ping, "Health check."
           def ping, do: :pong
         end
         """)
@@ -1131,9 +1276,6 @@ defmodule DescripexTest do
       assert text =~ "| Function | Arity | Description | Param Kinds |"
       assert text =~ "| `quote` | 2 | Returns a quote. | `symbol: value`, `snapshot: exchange_data` |"
       assert text =~ "| `ping` | 0 | Health check. | - |"
-    after
-      :code.purge(ModuledocTableAppend)
-      :code.delete(ModuledocTableAppend)
     end
 
     test "preserves namespace metadata when appending API Functions table" do
@@ -1155,9 +1297,6 @@ defmodule DescripexTest do
       assert text =~ "Namespaced module."
       assert text =~ "## API Functions"
       assert text =~ "| `ping` | 0 | Ping. | - |"
-    after
-      :code.purge(ModuledocNamespacePreserved)
-      :code.delete(ModuledocNamespacePreserved)
     end
 
     test "leaves @moduledoc false unchanged" do
@@ -1173,9 +1312,6 @@ defmodule DescripexTest do
         """)
 
       assert moduledoc_text(docs) == false
-    after
-      :code.purge(ModuledocHiddenPreserved)
-      :code.delete(ModuledocHiddenPreserved)
     end
 
     test "generates table when moduledoc is nil" do
@@ -1195,9 +1331,6 @@ defmodule DescripexTest do
       assert is_binary(text)
       assert text =~ "## API Functions"
       assert text =~ "| `ping` | 0 | Ping. | - |"
-    after
-      :code.purge(ModuledocNilGetsTable)
-      :code.delete(ModuledocNilGetsTable)
     end
   end
 
@@ -1224,9 +1357,6 @@ defmodule DescripexTest do
       assert %{hints: hints} = metadata
       assert hints.params.a.schema == %{"type" => "number"}
       assert hints.params.b.schema == %{"type" => "integer"}
-    after
-      :code.purge(SchemaBasicParams)
-      :code.delete(SchemaBasicParams)
     end
 
     @tag :schema
@@ -1253,9 +1383,6 @@ defmodule DescripexTest do
       assert %{hints: hints} = metadata
       assert hints.params.id.schema == %{"type" => "string"}
       assert hints.opts.limit.schema == %{"type" => "integer", "minimum" => 1}
-    after
-      :code.purge(SchemaOpts)
-      :code.delete(SchemaOpts)
     end
 
     @tag :schema
@@ -1291,9 +1418,6 @@ defmodule DescripexTest do
                "required" => ["name", "count"],
                "additionalProperties" => false
              }
-    after
-      :code.purge(SchemaComplex)
-      :code.delete(SchemaComplex)
     end
 
     @tag :schema
@@ -1316,9 +1440,6 @@ defmodule DescripexTest do
 
       assert %{hints: hints} = metadata
       refute Map.has_key?(hints.params.target, :schema)
-    after
-      :code.purge(SchemaBackcompat)
-      :code.delete(SchemaBackcompat)
     end
 
     @tag :schema
@@ -1348,9 +1469,6 @@ defmodule DescripexTest do
 
       assert %{hints: hints} = metadata
       refute Map.has_key?(hints.params.words, :schema)
-    after
-      :code.purge(SchemaUnconvertible)
-      :code.delete(SchemaUnconvertible)
     end
 
     @tag :schema
@@ -1469,9 +1587,6 @@ defmodule DescripexTest do
       assert hints.returns.schema == %{"type" => "number"}
       assert hints.returns.type == :float
       assert hints.returns.description == "Result"
-    after
-      :code.purge(SchemaReturns)
-      :code.delete(SchemaReturns)
     end
 
     @tag :schema
@@ -1493,9 +1608,6 @@ defmodule DescripexTest do
       assert %{hints: hints} = metadata
       refute Map.has_key?(hints.returns, :schema)
       assert hints.returns.type == :atom
-    after
-      :code.purge(SchemaReturnsBackcompat)
-      :code.delete(SchemaReturnsBackcompat)
     end
 
     @tag :schema
@@ -1543,9 +1655,6 @@ defmodule DescripexTest do
 
       contract = parse_contract(doc_text)
       assert contract.params.value.schema == %{"type" => "number"}
-    after
-      :code.purge(SchemaContract)
-      :code.delete(SchemaContract)
     end
 
     @tag :schema
@@ -1569,9 +1678,6 @@ defmodule DescripexTest do
 
       contract = parse_contract(doc_text)
       assert contract.returns.schema == %{"type" => "number"}
-    after
-      :code.purge(SchemaReturnsContract)
-      :code.delete(SchemaReturnsContract)
     end
   end
 
@@ -1671,9 +1777,6 @@ defmodule DescripexTest do
       assert {:ok, _ast, []} = EarmarkParser.as_ast(doc_text)
       assert %{hints: hints} = metadata
       assert hints.errors == [:division_by_zero]
-    after
-      :code.purge(DocGenErrors)
-      :code.delete(DocGenErrors)
     end
 
     test "no errors section is rendered when errors are not declared" do
@@ -1691,9 +1794,6 @@ defmodule DescripexTest do
       {_, _, _, %{"en" => doc_text}, _metadata} = find_func_doc(docs, :ping, 0)
 
       refute doc_text =~ "## Errors"
-    after
-      :code.purge(DocGenNoErrors)
-      :code.delete(DocGenNoErrors)
     end
 
     test "keyword errors render descriptions in doc and keep keyword hints" do
@@ -1715,9 +1815,6 @@ defmodule DescripexTest do
       assert doc_text =~ "  * `:not_found` - Record does not exist"
       assert %{hints: hints} = metadata
       assert hints.errors == [not_found: "Record does not exist"]
-    after
-      :code.purge(DocGenKeywordErrors)
-      :code.delete(DocGenKeywordErrors)
     end
 
     test "mixed atom and keyword errors render in order and preserve hints" do
@@ -1741,9 +1838,6 @@ defmodule DescripexTest do
       assert doc_text =~ ~r/  \* `:timeout`\n  \* `:not_found` - Record does not exist/
       assert %{hints: hints} = metadata
       assert hints.errors == [:timeout, not_found: "Record does not exist"]
-    after
-      :code.purge(DocGenMixedErrors)
-      :code.delete(DocGenMixedErrors)
     end
 
     test "keyword error descriptions with braces are escaped and hints stay raw" do
@@ -1764,9 +1858,6 @@ defmodule DescripexTest do
       assert doc_text =~ "  * `:parse_error` - Returns \\{:error, reason\\}"
       assert {:ok, _ast, []} = EarmarkParser.as_ast(doc_text)
       assert metadata.hints.errors == [parse_error: "Returns {:error, reason}"]
-    after
-      :code.purge(DocGenErrorBraces)
-      :code.delete(DocGenErrorBraces)
     end
   end
 end
