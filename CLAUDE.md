@@ -200,7 +200,7 @@ Before publishing a new version (`mix hex.publish` / version bump in `mix.exs`),
 - `~/.claude/includes/agent-economy.md` — verify the `api()` / `describe` / `MCP.tools` / `Manifest.build` surface and the `CONSUMING.md` filename references still match.
 - Repo `CONSUMING.md` — update the consumer-facing contract for any new/changed API.
 
-Both global includes auto-sync to their marketplace skills, so editing the include is enough — no separate skill edit needed.
+After editing the includes, run `/src/ZenHive/claude-marketplace/scripts/sync-skills-from-includes.sh` to regenerate their marketplace skills, then bump the affected plugin versions there. Never edit the skill copies directly.
 
 ## Git Commit Configuration
 
