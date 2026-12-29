@@ -4,6 +4,7 @@ defmodule Descripex.MCPTest do
   alias Descripex.Test.AnnotatedFixture
   alias Descripex.Test.ErrorsFixture
   alias Descripex.Test.MultiArityFixture
+  alias Descripex.Test.PerArityFixture
   alias Descripex.Test.PlainFixture
   alias Descripex.Test.SchemaFixture
   alias Descripex.Test.SpecTypedFixture
@@ -305,6 +306,252 @@ defmodule Descripex.MCPTest do
     end
   end
 
+  describe "required" do
+    test "follows param_order, not map key order" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "F.", params: [z: [], b: [], y: [], a: [], x: [], c: []])
+        def f(z, b, y, a, x, c), do: {z, b, y, a, x, c}
+        """)
+
+      assert tool.inputSchema.required == ~w(z b y a x c)
+    end
+
+    test "omits trailing params covered by explicit shorter arities" do
+      [tool] = Descripex.MCP.tools([Descripex.Describe])
+
+      assert tool.inputSchema.required == ["modules"]
+      assert tool.inputSchema.properties |> Map.keys() |> Enum.sort() == [:func_name, :mod_or_short, :modules]
+    end
+
+    test "separate per-arity declarations keep their own required params" do
+      assert [new2, new4, lookup2, lookup3] = Descripex.MCP.tools([PerArityFixture])
+
+      assert new2.inputSchema.required == ["key", "value"]
+      assert new4.inputSchema.required == ["a", "b", "c", "d"]
+      assert lookup2.inputSchema.required == ["key"]
+      assert lookup3.inputSchema.required == []
+    end
+
+    test "adjacent arities with separate declarations stay independent" do
+      [one, two] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "One.", params: [a: []])
+        def f(a), do: a
+        api(:f, "Two.", params: [a: [], b: []])
+        def f(a, b), do: {a, b}
+        """)
+
+      assert one.inputSchema.required == ["a"]
+      assert two.inputSchema.required == ["a", "b"]
+    end
+
+    test "an unhinted default is optional among several declarations of one name" do
+      [two, three] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "Two.", params: [a: [], b: []])
+        def f(a, b \\ nil), do: {a, b}
+        api(:f, "Three.", params: [a: [], b: [], c: []])
+        def f(a, b, c), do: {a, b, c}
+        """)
+
+      assert two.inputSchema.required == ["a"]
+      assert three.inputSchema.required == ["a", "b", "c"]
+    end
+
+    test "a sole declaration does not bridge an arity gap" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "F.", params: [a: [], b: [], c: []])
+        def f(a), do: a
+        def f(a, b, c), do: {a, b, c}
+        """)
+
+      assert tool.inputSchema.required == ["a", "b", "c"]
+    end
+
+    test "real defaults without a default: hint are optional" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "F.", params: [a: [], b: [], c: []])
+        def f(a, b \\ 1, c \\ 2), do: {a, b, c}
+        """)
+
+      assert tool.inputSchema.required == ["a"]
+    end
+
+    test "a hinted leading default does not make the mandatory param after it optional" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "F.", params: [a: [default: 1], b: []])
+        def f(a \\ 1, b), do: {a, b}
+        """)
+
+      assert tool.inputSchema.required == ["b"]
+    end
+
+    test "an undeclared trailing opts argument does not make declared params optional" do
+      [tool] = Descripex.MCP.tools([SchemaFixture])
+      assert tool.inputSchema.required == ["value", "count"]
+    end
+  end
+
+  describe "inputSchema edge cases" do
+    test "a param keeps its schema when an opt shares its name" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        api(:f, "F.",
+          params: [id: [description: "Param", schema: integer()]],
+          opts: [id: [description: "Opt", schema: String.t()], other: [type: :boolean]])
+        def f(id, opts), do: {id, opts}
+        """)
+
+      assert tool.inputSchema.properties == %{
+               id: %{"type" => "integer", "description" => "Param"},
+               other: %{"type" => "boolean"}
+             }
+
+      assert tool.inputSchema.required == ["id"]
+    end
+
+    test "nil params and opts yield an empty schema, for Erlang modules too" do
+      name = :descripex_mcp_nil_fixture
+      entry = %{name: :ping, arity: 0, defaults: 0, param_order: [], hints: %{params: nil, opts: nil}}
+
+      create_module(name, "def __api__, do: #{inspect([entry])}")
+
+      for style <- [:short, :full] do
+        assert Descripex.MCP.tools([name], name_style: style) == [
+                 %{
+                   name: "descripex_mcp_nil_fixture__ping",
+                   description: "ping",
+                   inputSchema: %{type: "object", properties: %{}, required: []}
+                 }
+               ]
+      end
+
+      assert Descripex.MCP.tools([:lists]) == []
+    end
+
+    test "boolean schemas become their object equivalents" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        opts = [params: [
+          any: [schema: JSONSpec.from_type({:schema, true}), description: "Any"],
+          never: [schema: JSONSpec.from_type({:schema, false}), description: "Never"]
+        ]]
+        emit_api(:f, "F.", opts)
+        def f(any, never), do: {any, never}
+        """)
+
+      assert tool.inputSchema.properties == %{
+               any: %{"description" => "Any"},
+               never: %{"not" => %{}, "description" => "Never"}
+             }
+    end
+
+    test "recursive from_type/2 refs are rebased onto the property" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        resolve = fn :node -> {:object, [
+          %{name: "value", type: :integer, required: true},
+          %{name: "children", type: {:list, {:ref, :node}}}
+        ]} end
+        tree = JSONSpec.from_type({:ref, :node}, resolve: resolve)
+        forest = JSONSpec.from_type({:list, {:ref, :node}}, resolve: resolve)
+        opts = [params: [tree: [schema: tree]], opts: [forest: [schema: forest]]]
+        emit_api(:f, "F.", opts)
+        def f(tree, opts), do: {tree, opts}
+        """)
+
+      %{tree: tree, forest: forest} = tool.inputSchema.properties
+
+      assert tree["properties"]["children"]["items"] == %{"$ref" => "#/properties/tree"}
+      assert forest["items"]["properties"]["children"]["items"] == %{"$ref" => "#/properties/forest/items"}
+      refute Map.has_key?(tool.inputSchema, "$defs")
+    end
+
+    test "literal data containing a $ref key is preserved" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        data = %{"$ref" => "#"}
+        schemas = [
+          const: JSONSpec.from_type({:literal, data}),
+          enum: %{"enum" => [data]},
+          examples: %{"examples" => [data]},
+          default: %{"default" => data}
+        ]
+        opts = [opts: Enum.map(schemas, fn {name, schema} -> {name, [schema: schema]} end)]
+        emit_api(:f, "F.", opts)
+        def f(opts), do: opts
+        """)
+
+      data = %{"$ref" => "#"}
+
+      assert tool.inputSchema.properties == %{
+               const: %{"const" => data},
+               enum: %{"enum" => [data]},
+               examples: %{"examples" => [data]},
+               default: %{"default" => data}
+             }
+    end
+
+    test "refs under fields named like data keywords are still rebased" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        resolve = fn :node -> {:object, [%{name: "default", type: {:ref, :node}}]} end
+        opts = [params: [tree: [schema: JSONSpec.from_type({:ref, :node}, resolve: resolve)]]]
+        emit_api(:f, "F.", opts)
+        def f(tree), do: tree
+        """)
+
+      assert tool.inputSchema.properties.tree["properties"]["default"] == %{"$ref" => "#/properties/tree"}
+    end
+
+    test "property names are JSON Pointer escaped in rebased refs" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        resolve = fn :node -> {:object, [%{name: "next", type: {:ref, :node}}]} end
+        opts = [opts: ["a~1b/c": [schema: JSONSpec.from_type({:ref, :node}, resolve: resolve)]]]
+        emit_api(:f, "F.", opts)
+        def f(opts), do: opts
+        """)
+
+      assert tool.inputSchema.properties[:"a~1b/c"]["properties"]["next"] == %{"$ref" => "#/properties/a~01b~1c"}
+    end
+
+    test "passed-through $defs resolve in place; schemas with an $id keep their refs" do
+      [tool] =
+        tools_for(~S"""
+        use Descripex
+        defs = %{"Id" => %{"type" => "integer"}}
+        local = %{"anyOf" => [%{"$ref" => "#/$defs/Id"}, %{"$ref" => "#anchor"}], "$defs" => defs}
+        own_root = %{"$id" => "https://example.com/id", "$ref" => "#/$defs/Id", "$defs" => defs}
+        opts = [params: [local: [schema: JSONSpec.from_type({:schema, local})], own_root: [schema: own_root]]]
+        emit_api(:f, "F.", opts)
+        def f(local, own_root), do: {local, own_root}
+        """)
+
+      %{local: local, own_root: own_root} = tool.inputSchema.properties
+
+      assert local["anyOf"] == [%{"$ref" => "#/properties/local/$defs/Id"}, %{"$ref" => "#anchor"}]
+      assert local["$defs"]["Id"] == %{"type" => "integer"}
+      assert own_root["$ref"] == "#/$defs/Id"
+    end
+  end
+
   describe "errors fixture" do
     test "module with errors produces valid tools" do
       tools = Descripex.MCP.tools([ErrorsFixture])
@@ -331,6 +578,21 @@ defmodule Descripex.MCPTest do
       calc = hd(decoded)
       assert calc["inputSchema"]["properties"]["value"]["type"] == "number"
     end
+  end
+
+  defp tools_for(body) do
+    name = Module.concat(__MODULE__, "Dynamic#{System.unique_integer([:positive])}")
+    create_module(name, body)
+    Descripex.MCP.tools([name])
+  end
+
+  defp create_module(name, body) do
+    Code.compile_string("defmodule #{inspect(name)} do\n@moduledoc false\n#{body}\nend")
+
+    on_exit(fn ->
+      :code.purge(name)
+      :code.delete(name)
+    end)
   end
 
   defp union_props do

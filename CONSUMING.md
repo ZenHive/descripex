@@ -93,7 +93,7 @@ This is where it pays off — everything you need to call the function correctly
     rate: %{kind: :value, description: "Per-period funding rate as decimal",
             schema: %{"type" => "number"}},        # JSON Schema, derived from @spec
     period_hours: %{kind: :value, default: 8, description: "Hours per period",
-                    schema: %{"type" => "integer"}}
+                    schema: %{"type" => "integer", "minimum" => 1}}
   },
   opts: %{                     # keyword options (or nil if none)
     precision: %{type: :integer, default: 2, description: "Decimal places",
@@ -299,7 +299,11 @@ Descripex.MCP.tools([Descripex.Manifest])
       type: "object",
       required: ["modules"],
       properties: %{
-        modules: %{"description" => "List of module atoms to introspect"}
+        modules: %{
+          "description" => "List of module atoms to introspect",
+          "items" => %{"type" => "string"},
+          "type" => "array"
+        }
       }
     }
   }
@@ -311,7 +315,7 @@ two-argument form works exactly as the contract described:
 
 ```elixir
 Descripex.MCP.tools([Descripex.Manifest], name_style: :full)
-# => [%{name: "descripex__manifest__build", description: "...", inputSchema: %{...}}, ...]
+# => [%{name: "descripex__manifest__build", description: "...", inputSchema: %{...}}]
 ```
 
 Note `returns_example` is an **illustration of the shape**, not a recorded output —
@@ -354,11 +358,13 @@ When you know the exact module, skip the top-level and go direct:
 
 ```elixir
 MyLib.Funding.__api__()
-# => [%{name: :annualize, arity: 2, defaults: 1, spec: "...", hints: %{...}}, ...]
+# => [%{name: :annualize, arity: 2, defaults: 1, param_order: [:rate, :period_hours], spec: "...", hints: %{...}}, ...]
 
 MyLib.Funding.__api__(:annualize)
-# => %{name: :annualize, arity: 2, defaults: 1, spec: "...", hints: %{...}}
+# => %{name: :annualize, arity: 2, defaults: 1, param_order: [:rate, :period_hours], spec: "...", hints: %{...}}
 ```
+
+`param_order` lists the positional params in call order — `hints.params` is a map and has none.
 
 The `hints` map has the same fields as Level 3 (`params`, `opts`, `returns`, `returns_example`, `errors`, `composes_with`, `description`).
 
@@ -448,8 +454,9 @@ Descripex.MCP.tools([MyLib.Funding, MyLib.Risk])
 ```
 
 `inputSchema` is a JSON Schema assembled from the function's `params` and `opts` (the same
-schemas you see at Level 3). Pass `name_style: :full` for fully-qualified tool names
-(`my_lib_funding__annualize`). Functions without `api()` annotations are skipped.
+schemas you see at Level 3). `required` lists the mandatory params in `param_order` order; params
+with a default, or that a shorter arity of the function omits, are left out. Pass `name_style: :full` for fully-qualified tool names
+(`my_lib__funding__annualize`). Functions without `api()` annotations are skipped.
 
 ## Quick Reference
 
