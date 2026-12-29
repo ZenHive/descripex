@@ -75,6 +75,7 @@ defmodule Descripex do
       import Descripex, only: [api: 2, api: 3, emit_api: 3]
 
       Module.register_attribute(__MODULE__, :descripex_api_declarations, accumulate: true)
+      Module.register_attribute(__MODULE__, :descripex_heads, accumulate: true)
       @before_compile Descripex
 
       @on_definition Descripex
@@ -170,7 +171,11 @@ defmodule Descripex do
 
   @doc false
   @spec __on_definition__(Macro.Env.t(), atom(), atom(), list(), list(), term()) :: :ok
-  def __on_definition__(env, kind, name, args, _guards, _body) do
+  def __on_definition__(env, kind, name, args, _guards, body) do
+    if kind == :def and is_nil(body) do
+      Module.put_attribute(env.module, :descripex_heads, {name, length(args), args})
+    end
+
     case Module.delete_attribute(env.module, :descripex_current) do
       nil ->
         :ok
@@ -208,21 +213,28 @@ defmodule Descripex do
       |> Enum.reverse()
       |> bind_arities(env, defs)
 
-    api_entries =
-      Enum.map(declarations, fn {name, description, opts, line, arities} ->
+    {api_entries, _} =
+      Enum.map_reduce(declarations, MapSet.new(), fn {name, description, opts, line, arities}, seen ->
         {arity, defaults} = Enum.max(arities)
+
+        if MapSet.member?(seen, {name, arity}) do
+          IO.warn("duplicate api() declaration for #{name}/#{arity}", file: env.file, line: line)
+        end
+
         caller = %{env | line: line}
         validate_declaration!(caller, name, opts, arities, defs)
         hints = build_hints(description, opts)
         propagate_hints(caller, name, arities, hints)
 
-        %{
+        entry = %{
           name: name,
           arity: arity,
           defaults: defaults,
           param_order: build_param_order(opts),
           hints: hints
         }
+
+        {entry, MapSet.put(seen, {name, arity})}
       end)
 
     updated_moduledoc =
@@ -1067,11 +1079,17 @@ defmodule Descripex do
       all_clause_names =
         for {arity, _} <- arities,
             {:v1, :def, _, clauses} = Module.get_definition(env.module, {name, arity}),
-            clause <- clauses do
-          extract_clause_param_names(clause)
+            {_, args, _, _} <- clauses do
+          Enum.map(args, &param_names/1)
         end
 
-      validate_param_match!(env, name, declared_names, all_clause_names)
+      heads =
+        for {^name, arity, args} <- Module.get_attribute(env.module, :descripex_heads),
+            Map.has_key?(arities, arity) do
+          Enum.map(args, &head_param_names/1)
+        end
+
+      validate_param_match!(env, name, declared_names, all_clause_names ++ heads)
     end
 
     :ok
@@ -1101,18 +1119,17 @@ defmodule Descripex do
     end)
   end
 
-  defp extract_clause_param_names({_meta, args, _guards, _body}) do
-    Enum.map(args, fn
-      {name, _, ctx} when is_atom(name) and is_atom(ctx) ->
-        if String.starts_with?(Atom.to_string(name), "_"), do: :_pattern, else: name
+  defp head_param_names({:\\, _, [arg, _]}), do: head_param_names(arg)
+  defp head_param_names(arg), do: param_names(arg) -- [:_pattern]
 
-      {:\\, _, [{name, _, _}, _default]} when is_atom(name) ->
-        name
+  # Aliases were wildcards in 1.x. Keep the marker so mismatches only warn.
+  defp param_names({:=, _, sides}), do: [:_pattern | Enum.flat_map(sides, &param_names/1)]
 
-      _ ->
-        :_pattern
-    end)
+  defp param_names({name, _, ctx}) when is_atom(name) and is_atom(ctx) do
+    if String.starts_with?(Atom.to_string(name), "_"), do: [:_pattern], else: [name]
   end
+
+  defp param_names(_), do: [:_pattern]
 
   defp validate_param_match!(env, func_name, declared_names, all_clause_names) do
     # Each clause's name list is converted to a tuple once so per-index lookups
@@ -1120,32 +1137,29 @@ defmodule Descripex do
     clause_tuples = Enum.map(all_clause_names, &List.to_tuple/1)
 
     Enum.each(Enum.with_index(declared_names), fn {declared, idx} ->
-      names_at_idx =
-        clause_tuples
-        |> Enum.map(&tuple_at(&1, idx))
-        |> Enum.reject(&is_nil/1)
+      names = Enum.flat_map(clause_tuples, &tuple_at(&1, idx))
+      {patterns, named} = Enum.split_with(names, &(&1 == :_pattern))
 
-      actual = Enum.find(names_at_idx, :_pattern, &(&1 != :_pattern))
-
-      cond do
-        declared in names_at_idx -> :ok
-        :_pattern in names_at_idx -> :ok
-        true -> raise_param_mismatch!(env, func_name, declared, idx, actual)
+      if named != [] and declared not in named do
+        param_mismatch!(env, func_name, declared, idx, hd(named), patterns)
       end
     end)
   end
 
-  defp tuple_at(tuple, idx) when idx < tuple_size(tuple), do: elem(tuple, idx)
-  defp tuple_at(_tuple, _idx), do: nil
+  defp param_mismatch!(env, name, declared, idx, actual, patterns) do
+    message =
+      "api :#{name} param :#{declared} at position #{idx} " <>
+        "doesn't match def param :#{actual}"
 
-  defp raise_param_mismatch!(env, name, declared, idx, actual) do
-    raise CompileError,
-      file: env.file,
-      line: env.line,
-      description:
-        "api :#{name} param :#{declared} at position #{idx} " <>
-          "doesn't match def param :#{actual}"
+    if patterns == [] do
+      raise CompileError, file: env.file, line: env.line, description: message
+    else
+      IO.warn(message, file: env.file, line: env.line)
+    end
   end
+
+  defp tuple_at(tuple, idx) when idx < tuple_size(tuple), do: elem(tuple, idx)
+  defp tuple_at(_tuple, _idx), do: []
 
   defp append_api_table_to_moduledoc(nil, table), do: table
 

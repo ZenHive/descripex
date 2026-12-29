@@ -953,6 +953,116 @@ defmodule DescripexTest do
     end
   end
 
+  defp compile_warnings(body) do
+    ExUnit.CaptureIO.capture_io(:stderr, fn ->
+      Code.compile_string(
+        """
+        defmodule ApiDiagnostics do
+          use Descripex
+          #{body}
+        end
+        """,
+        "diagnostics.ex"
+      )
+    end)
+  after
+    :code.purge(ApiDiagnostics)
+    :code.delete(ApiDiagnostics)
+  end
+
+  describe "api declaration diagnostics" do
+    test "a pattern does not hide a mismatch with a named clause" do
+      for pattern <- ["[]", "_empty"] do
+        clauses = """
+        def run(#{pattern}, :empty), do: []
+        def run(items, :full), do: items
+        """
+
+        warning = compile_warnings(~s|api(:run, "Run", params: [wrong: []])| <> "\n" <> clauses)
+        assert warning =~ "api :run param :wrong at position 0 doesn't match def param :items"
+        assert warning =~ "diagnostics.ex:3"
+        refute compile_warnings(~s|api(:run, "Run", params: [items: []])| <> "\n" <> clauses) =~ "diagnostics.ex"
+      end
+    end
+
+    test "unnamed patterns and ignored aliases remain wildcards" do
+      refute compile_warnings("""
+             api(:run, "Run", params: [items: []])
+             def run([]), do: []
+             def run(%{} = _user), do: :map
+             def run(_), do: :other
+             """) =~ "diagnostics.ex"
+    end
+
+    test "all named clauses still reject a mismatch" do
+      assert_raise CompileError, ~r/api :run param :wrong .* doesn't match def param :items/, fn ->
+        compile_warnings("""
+        api(:run, "Run", params: [wrong: []])
+        def run(items) when is_list(items), do: items
+        def run(value), do: value
+        """)
+      end
+    end
+
+    test "destructured aliases on either side warn only on mismatches" do
+      for arg <- ["%{id: id} = user", "user = %{id: id}", "%{id: id} = %{a: _} = user"] do
+        definition = "def run(#{arg}), do: {id, user}"
+        warning = compile_warnings(~s|api(:run, "Run", params: [id: []])| <> "\n" <> definition)
+        assert warning =~ "api :run param :id at position 0 doesn't match def param :user"
+        assert warning =~ "diagnostics.ex:3"
+        refute compile_warnings(~s|api(:run, "Run", params: [user: []])| <> "\n" <> definition) =~ "diagnostics.ex"
+      end
+    end
+
+    test "a bodiless head supplies names missing from the implementation clauses" do
+      refute compile_warnings(~S"""
+             api(:run, "R", params: [items: [], opts: []])
+             def run(items, opts \\ [])
+             def run([], _), do: 1
+             def run([_ | _] = l, _), do: l
+             """) =~ "diagnostics.ex"
+    end
+
+    test "default dispatchers cannot supply synthetic parameter names" do
+      definition = ~S|def run(a, b, c \\ nil), do: {a, b, c}|
+
+      refute compile_warnings(~s|api(:run, "Run", params: [a: [], b: [], c: []])| <> "\n" <> definition) =~
+               "diagnostics.ex"
+
+      for {params, expected} <- [
+            {"x0: []", ":x0 at position 0 doesn't match def param :a"},
+            {"a: [], x1: []", ":x1 at position 1 doesn't match def param :b"}
+          ] do
+        error =
+          assert_raise CompileError, fn ->
+            compile_warnings(~s|api(:run, "Run", params: [#{params}])| <> "\n" <> definition)
+          end
+
+        assert error.description =~ expected
+      end
+    end
+
+    test "only repeated declarations for the same arity warn at the later api line" do
+      warning =
+        compile_warnings("""
+        api(:run, "Empty")
+        def run([]), do: []
+        api(:run, "Other")
+        def run(items), do: items
+        """)
+
+      assert warning =~ "duplicate api() declaration for run/1"
+      assert warning =~ "diagnostics.ex:5"
+
+      refute compile_warnings("""
+             api(:new, "Two")
+             def new(a, b), do: {a, b}
+             api(:new, "Four")
+             def new(a, b, c, d), do: {a, b, c, d}
+             """) =~ "diagnostics.ex"
+    end
+  end
+
   describe "declaration binding" do
     alias Descripex.Test.PerArityFixture
 
