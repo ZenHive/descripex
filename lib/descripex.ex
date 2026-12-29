@@ -103,7 +103,7 @@ defmodule Descripex do
   """
   @spec api(atom(), String.t(), keyword()) :: Macro.t()
   defmacro api(name, description, opts) do
-    declare_api(name, description, preprocess_schemas(opts), __CALLER__.line)
+    declare_api(name, description, preprocess_schemas(opts, __CALLER__), __CALLER__.line)
   end
 
   @doc """
@@ -122,7 +122,7 @@ defmodule Descripex do
   @doc """
   Declare an api whose `opts` is a compile-time **variable**, not a literal keyword list.
 
-  `api/3` runs `preprocess_schemas/1` on the `opts` AST at macro-expansion time, which
+  `api/3` runs `preprocess_schemas/2` on the `opts` AST at macro-expansion time, which
   only works when `opts` is a literal keyword-list AST. Callers that build `opts` inside
   a `for`-comprehension or any other macro-time variable cannot use `api/3`. `emit_api/3`
   emits the identical `@doc`, `@doc hints:`, and accumulator entry as `api/3`, but skips
@@ -421,7 +421,7 @@ defmodule Descripex do
 
   # Returns [] when the param is already typed (or is not a caller-supplied value),
   # or a single {spec_type, reason} pair when it ships typeless.
-  @spec param_typeless_reason(map() | nil, Macro.t() | nil) :: [{String.t() | nil, atom()}]
+  @spec param_typeless_reason(map() | nil, [Macro.t()] | nil) :: [{String.t() | nil, atom()}]
   defp param_typeless_reason(details, ast) do
     cond do
       not is_map(details) -> []
@@ -432,11 +432,11 @@ defmodule Descripex do
     end
   end
 
-  @spec classified_typeless_reason(Macro.t()) :: [{String.t(), atom()}]
-  defp classified_typeless_reason(ast) do
-    case classify_convert(ast) do
+  @spec classified_typeless_reason([Macro.t()]) :: [{String.t(), atom()}]
+  defp classified_typeless_reason(asts) do
+    case convert_union_members(asts) do
       {:ok, _schema} -> []
-      {:skip, reason} -> [{Macro.to_string(ast), reason}]
+      {:skip, reason} -> [{Enum.map_join(asts, " | ", &Macro.to_string/1), reason}]
     end
   end
 
@@ -618,53 +618,62 @@ defmodule Descripex do
 
   # --- Schema preprocessing (macro-time) ---
 
-  # Walks opts keyword list AST, converting schema: type expressions to JSON Schema maps.
-  # Must run in the macro body (before quote) where type ASTs like {:float, [], []} are available.
-  # After conversion, schema values are Macro.escape'd maps that evaluate inside quote blocks.
-  defp preprocess_schemas(opts) do
-    opts
-    |> maybe_convert_param_schemas(:params)
-    |> maybe_convert_param_schemas(:opts)
-    |> maybe_convert_returns_schema()
+  @spec preprocess_schemas(Macro.t(), Macro.Env.t()) :: keyword()
+  defp preprocess_schemas(opts, caller) when is_list(opts) do
+    Enum.map(opts, fn
+      {key, entries} when key in [:params, :opts] and is_list(entries) ->
+        {key, Enum.map(entries, &convert_param_schema(&1, caller))}
+
+      {:returns, {:%{}, meta, fields}} ->
+        {:returns, {:%{}, meta, convert_schema(fields, caller)}}
+
+      other ->
+        other
+    end)
   end
 
-  defp maybe_convert_param_schemas(opts, key) do
-    case Keyword.get(opts, key) do
-      nil -> opts
-      [] -> opts
-      params -> Keyword.put(opts, key, Enum.map(params, &convert_param_schema/1))
-    end
+  defp preprocess_schemas(_, _) do
+    raise ArgumentError, "api/3 expects a literal keyword list, use emit_api/3 for variable opts"
   end
 
-  # Converts a single param's schema: AST to a JSON Schema map via JSONSpec.convert/1
-  defp convert_param_schema({name, details}) do
-    case Keyword.get(details, :schema) do
-      nil ->
-        {name, details}
+  @spec convert_param_schema(tuple(), Macro.Env.t()) :: tuple()
+  defp convert_param_schema({name, details}, caller) when is_list(details), do: {name, convert_schema(details, caller)}
 
-      schema_ast ->
-        json_schema = JSONSpec.convert(schema_ast)
-        {name, Keyword.put(details, :schema, Macro.escape(json_schema))}
-    end
+  defp convert_param_schema(entry, _caller), do: entry
+
+  @spec convert_schema(list(), Macro.Env.t()) :: list()
+  defp convert_schema(fields, caller) do
+    fields
+    |> Enum.reject(&(&1 == {:schema, nil}))
+    |> Enum.map(fn
+      {:schema, ast} -> {:schema, schema_literal(ast, caller)}
+      other -> other
+    end)
   end
 
-  # Converts schema: AST inside a returns: map literal to JSON Schema.
-  # Map literals at macro time are AST: {:%{}, meta, pairs} where pairs is a keyword list.
-  defp maybe_convert_returns_schema(opts) do
-    case Keyword.get(opts, :returns) do
-      {:%{}, meta, pairs} when is_list(pairs) ->
-        case Keyword.get(pairs, :schema) do
-          nil ->
-            opts
+  @spec schema_literal(Macro.t(), Macro.Env.t()) :: Macro.t()
+  defp schema_literal({:%{}, _, fields} = ast, caller) when fields != [] do
+    if Enum.all?(fields, &match?({key, _} when is_binary(key), &1)),
+      do: ast,
+      else: compile_schema(ast, caller)
+  end
 
-          schema_ast ->
-            json_schema = JSONSpec.convert(schema_ast)
-            new_pairs = Keyword.put(pairs, :schema, Macro.escape(json_schema))
-            Keyword.put(opts, :returns, {:%{}, meta, new_pairs})
-        end
+  defp schema_literal(ast, caller), do: compile_schema(ast, caller)
 
-      _other ->
-        opts
+  @spec compile_schema(Macro.t(), Macro.Env.t()) :: Macro.t()
+  defp compile_schema(ast, caller) do
+    case classify_convert(ast) do
+      {:ok, schema} ->
+        Macro.escape(schema)
+
+      {:skip, :no_type_info} ->
+        Macro.escape(%{})
+
+      {:skip, :unconvertible} ->
+        raise CompileError,
+          file: caller.file,
+          line: caller.line,
+          description: "cannot convert schema: #{Macro.to_string(ast)} to JSON Schema"
     end
   end
 
@@ -697,18 +706,15 @@ defmodule Descripex do
       nil ->
         nil
 
-      [spec_ast | _] ->
-        name
-        |> Code.Typespec.spec_to_quoted(spec_ast)
-        |> Macro.to_string()
+      clauses ->
+        Enum.map_join(clauses, "\n", fn clause ->
+          name |> Code.Typespec.spec_to_quoted(clause) |> Macro.to_string()
+        end)
     end
   end
 
-  # Fills `hints.params.<name>.schema` for kind:value params that lack an explicit
-  # typespec-derived schema, sourcing the type from the function's own @spec.
-  # Positional params map 1:1 to spec argument positions via param_order. Types
-  # json_spec can't express (term/any, remote types, tuples) leave the param
-  # unschema'd — honest, rather than a guessed shape.
+  # Both :value and :exchange_data params inherit schemas by position.
+  # An explicit schema always wins.
   @spec fill_param_schemas_from_spec(map(), map()) :: map()
   defp fill_param_schemas_from_spec(%{hints: %{params: params}, param_order: order} = entry, specs)
        when is_map(params) and is_list(order) do
@@ -717,10 +723,10 @@ defmodule Descripex do
     new_params =
       order
       |> Enum.zip(arg_asts)
-      |> Enum.reduce(params, fn {pname, ast}, acc ->
+      |> Enum.reduce(params, fn {pname, asts}, acc ->
         with details when is_map(details) <- Map.get(acc, pname),
              false <- Map.has_key?(details, :schema),
-             {:ok, schema} <- safe_convert(ast) do
+             {:ok, schema} <- convert_union_members(asts) do
           Map.put(acc, pname, Map.put(details, :schema, schema))
         else
           _ -> acc
@@ -735,7 +741,7 @@ defmodule Descripex do
   # Fills `hints.opts.<name>.schema` for opts that lack an explicit schema:, using
   # the declared `type:` atom as the source (opts live inside the function's final
   # keyword arg, so @spec carries no per-opt type to infer from — unlike params).
-  # Reuses the same JSONSpec.convert/safe_convert path as the params: section.
+  # Reuses the same JSONSpec.convert/classify_convert path as the params: section.
   @spec fill_opt_schemas_from_type(map()) :: map()
   defp fill_opt_schemas_from_type(%{hints: %{opts: opts}} = entry) when is_map(opts) do
     new_opts = Map.new(opts, fn {name, details} -> {name, maybe_put_opt_schema(details)} end)
@@ -749,7 +755,7 @@ defmodule Descripex do
     with false <- Map.has_key?(details, :schema),
          type when is_atom(type) and not is_nil(type) <- Map.get(details, :type),
          ast when not is_nil(ast) <- opt_type_to_ast(type),
-         {:ok, schema} <- safe_convert(ast) do
+         {:ok, schema} <- classify_convert(ast) do
       Map.put(details, :schema, schema)
     else
       _ -> details
@@ -760,45 +766,54 @@ defmodule Descripex do
   # json_spec can't express bare (:list, :list_or_map, :tuple) return nil and are
   # left unschema'd rather than emitting a guessed shape — matching the params path.
   @spec opt_type_to_ast(atom()) :: Macro.t() | nil
-  defp opt_type_to_ast(:atom), do: {:atom, [], []}
-  defp opt_type_to_ast(:boolean), do: {:boolean, [], []}
-  defp opt_type_to_ast(:float), do: {:float, [], []}
-  defp opt_type_to_ast(:integer), do: {:integer, [], []}
-  defp opt_type_to_ast(:number), do: {:number, [], []}
-  defp opt_type_to_ast(:pos_integer), do: {:pos_integer, [], []}
   defp opt_type_to_ast(:string), do: {:binary, [], []}
-  defp opt_type_to_ast(:map), do: {:map, [], []}
+
+  defp opt_type_to_ast(type)
+       when type in ~w(atom boolean float integer number pos_integer non_neg_integer neg_integer binary map)a,
+       do: {type, [], []}
+
   defp opt_type_to_ast(_other), do: nil
 
-  # Extracts the positional argument type ASTs (Elixir quoted form) from a
-  # function's first @spec clause, handling the optional `when` guard wrapper.
-  @spec spec_arg_asts(atom(), arity(), map()) :: [Macro.t()]
+  # Group overloads by position. Each clause must independently yield a schema.
+  @spec spec_arg_asts(atom(), arity(), map()) :: [[Macro.t()]]
   defp spec_arg_asts(name, arity, specs) do
-    case Map.get(specs, {name, arity}) do
-      [spec_ast | _] ->
-        case Code.Typespec.spec_to_quoted(name, spec_ast) do
-          {:"::", _, [{^name, _, args}, _ret]} when is_list(args) -> args
-          {:when, _, [{:"::", _, [{^name, _, args}, _ret]}, _guards]} when is_list(args) -> args
-          _ -> []
-        end
-
-      _ ->
-        []
-    end
+    specs
+    |> Map.get({name, arity}, [])
+    |> Enum.map(fn clause -> name |> Code.Typespec.spec_to_quoted(clause) |> clause_args() end)
+    |> Enum.zip_with(&Function.identity/1)
   end
 
-  # Converts a type AST to JSON Schema, skipping types with no usable JSON Schema
-  # meaning. `classify_convert/1` carries the two skip reasons apart.
-  @spec safe_convert(Macro.t()) :: {:ok, map()} | :skip
-  defp safe_convert(ast) do
-    case classify_convert(ast) do
-      {:ok, schema} -> {:ok, schema}
-      {:skip, _reason} -> :skip
-    end
+  @spec clause_args(Macro.t()) :: [Macro.t()]
+  defp clause_args({:when, _, [spec, bounds]}) do
+    bounds =
+      Map.new(bounds, fn
+        {name, {:var, meta, nil}} -> {name, {:term, meta, []}}
+        bound -> bound
+      end)
+
+    Enum.map(clause_args(spec), &resolve_bounds(&1, bounds))
   end
 
-  # Same conversion as `safe_convert/1`, but keeps WHY a type went unschema'd:
-  #
+  defp clause_args({:"::", _, [{_, _, args}, _]}) do
+    Enum.map(args, fn
+      {:"::", _, [_, type]} -> type
+      type -> type
+    end)
+  end
+
+  @spec resolve_bounds(Macro.t(), map()) :: Macro.t()
+  defp resolve_bounds(ast, bounds) do
+    Macro.postwalk(ast, fn
+      {name, _, nil} when is_map_key(bounds, name) ->
+        {type, remaining} = Map.pop!(bounds, name)
+        resolve_bounds(type, remaining)
+
+      other ->
+        other
+    end)
+  end
+
+  # Track why a type yielded no usable schema for typeless_params/1.
   #   * `:no_type_info` — json_spec converted it to the constraint-free `{}`
   #     (`term()`/`any()`). There is genuinely nothing to advertise.
   #   * `:unconvertible` — json_spec raised and no structural fold rescued it
@@ -832,13 +847,9 @@ defmodule Descripex do
     schema = JSONSpec.convert(ast)
     if map_size(schema) > 0, do: {:ok, schema}, else: {:skip, :no_type_info}
   rescue
-    # JSONSpec signals "type not expressible as JSON Schema" by raising, and the
-    # exact exception depends on the AST shape it can't handle: ArgumentError for
-    # unsupported scalars and unions, CaseClauseError / FunctionClauseError for
-    # compound shapes its `convert`/`convert_field` clauses don't match (e.g. a map
-    # field like `%{required(non_neg_integer()) => <<_::256>>}`, or a bare
-    # `<<_::N>>` bitstring).
-    _ in [ArgumentError, CaseClauseError, FunctionClauseError] ->
+    # JSONSpec raises ArgumentError for unsupported types and CaseClauseError
+    # for unmatched map fields such as required(non_neg_integer()) => <<_::256>>.
+    _ in [ArgumentError, CaseClauseError] ->
       {:skip, :unconvertible}
   end
 
@@ -878,13 +889,15 @@ defmodule Descripex do
           {:ok, map()} | {:skip, :no_type_info | :unconvertible}
   defp convert_union_members([]), do: {:skip, :unconvertible}
 
-  defp convert_union_members(members) do
-    converted = Enum.map(members, &convert_type/1)
+  defp convert_union_members([single]), do: classify_convert(single)
 
-    if Enum.all?(converted, &match?({:ok, _schema}, &1)) do
-      converted |> Enum.map(fn {:ok, schema} -> schema end) |> Enum.uniq() |> union_schema()
-    else
-      {:skip, :unconvertible}
+  defp convert_union_members(members) do
+    converted = Enum.map(members, &classify_convert/1)
+
+    cond do
+      {:skip, :no_type_info} in converted -> {:skip, :no_type_info}
+      {:skip, :unconvertible} in converted -> {:skip, :unconvertible}
+      true -> converted |> Enum.map(&elem(&1, 1)) |> Enum.uniq() |> union_schema()
     end
   end
 

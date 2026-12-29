@@ -281,10 +281,8 @@ defmodule DescripexTest do
       :code.delete(EmitApiForComp)
     end
 
-    test "api/3 cannot serve variable opts — proving the gap emit_api/3 fills" do
-      # preprocess_schemas/1 calls Keyword.get/3 (is_list guard) on the opts AST,
-      # which is a 3-tuple var node here, not a list — so api/3 raises at expansion.
-      assert_raise FunctionClauseError, fn ->
+    test "api/3 directs variable opts to emit_api/3" do
+      assert_raise ArgumentError, ~r/emit_api\/3/, fn ->
         Code.compile_string("""
         defmodule ApiVarOptsFail do
           use Descripex
@@ -1443,32 +1441,77 @@ defmodule DescripexTest do
     end
 
     @tag :schema
-    test "a @spec arg type JSONSpec cannot express is skipped, not crashed" do
-      # JSONSpec raises (CaseClauseError / FunctionClauseError, not ArgumentError)
-      # on compound types its clauses don't match — e.g. a map field whose value is
-      # a sized bitstring. safe_convert/1 must skip the param rather than let the
-      # exception abort the whole enrich_with_specs/manifest/describe build.
-      # Regression: descripex 0.9.0 only rescued ArgumentError, so real-world specs
-      # like Cartouche's `%{required(non_neg_integer()) => <<_::256>>}` crashed.
+    test "unconvertible map fields survive runtime enrichment and are reported" do
+      alias Descripex.Test.SchemaUnconvertible
+
+      entry = SchemaUnconvertible.__api__(:store)
+      refute Map.has_key?(entry.hints.params.words, :schema)
+
+      assert [%{function: :store, param: :words, reason: :unconvertible, spec_type: type}] =
+               Descripex.typeless_params([SchemaUnconvertible])
+
+      assert type =~ "non_neg_integer()"
+    end
+
+    test "literal schemas use the spec conversion pipeline across all sections" do
       docs =
         compile_and_fetch_docs("""
-        defmodule SchemaUnconvertible do
+        defmodule SchemaParity do
           use Descripex
-
-          api :store, "Store words by slot.",
-            params: [
-              words: [kind: :value, description: "Slot to 32-byte word map"]
-            ]
-
-          @spec store(%{required(non_neg_integer()) => <<_::256>>}) :: :ok
-          def store(_words), do: :ok
+          api(:run, "Run.", params: [id: [schema: integer() | String.t()], mod: [schema: module()]],
+            opts: [tags: [schema: nonempty_list(atom() | String.t())],
+                   uuid: [schema: %{"type" => "string", "format" => "uuid"}]],
+            returns: %{schema: [module(), ...]})
+          def run(_id, _mod, _opts), do: []
         end
         """)
 
-      {_, _, _, _, metadata} = find_func_doc(docs, :store, 1)
+      {_, _, _, _, %{hints: hints}} = find_func_doc(docs, :run, 3)
+      string = %{"type" => "string"}
+      array = %{"type" => "array", "items" => string}
+      assert hints.params.id.schema == %{"anyOf" => [%{"type" => "integer"}, string]}
+      assert hints.params.mod.schema == string
+      assert hints.opts.tags.schema == array
+      assert hints.opts.uuid.schema == %{"type" => "string", "format" => "uuid"}
+      assert hints.returns.schema == array
+    end
 
-      assert %{hints: hints} = metadata
-      refute Map.has_key?(hints.params.words, :schema)
+    test "dynamic sections and details coexist with literal schemas" do
+      docs =
+        compile_and_fetch_docs("""
+        defmodule SchemaDynamic do
+          use Descripex
+          @shared_params [id: [kind: :value]]
+          details = [type: :integer]
+          api(:run, "Run.", params: @shared_params, opts: [limit: details, mode: [schema: atom() | String.t()]],
+            returns: %{schema: %{"items" => %{"type" => "integer"}}})
+          def run(_id, _opts), do: []
+        end
+        """)
+
+      {_, _, _, _, %{hints: hints}} = find_func_doc(docs, :run, 2)
+      assert hints.params.id.kind == :value
+      assert hints.opts.limit.type == :integer
+      assert hints.opts.mode.schema == %{"type" => "string"}
+      assert hints.returns.schema == %{"items" => %{"type" => "integer"}}
+    end
+
+    test "invalid type reports the api call site" do
+      error =
+        assert_raise CompileError, ~r/cannot convert schema: pid\(\)/, fn ->
+          Code.compile_string(
+            """
+            defmodule SchemaInvalid do
+              use Descripex
+              api(:run, "Run.", returns: %{schema: pid()})
+            end
+            """,
+            "invalid_schema.ex"
+          )
+        end
+
+      assert error.file == "invalid_schema.ex"
+      assert error.line == 3
     end
 
     @tag :schema
@@ -1678,6 +1721,88 @@ defmodule DescripexTest do
 
       contract = parse_contract(doc_text)
       assert contract.returns.schema == %{"type" => "number"}
+    end
+  end
+
+  describe "spec conversion edge cases" do
+    alias Descripex.Test.SpecEdgeFixture
+
+    test "empty map schemas match spec conversion and nil leaves inference enabled" do
+      hints = SpecEdgeFixture.__api__(:empty_maps).hints
+      assert hints.params.inferred.schema == %{"type" => "object", "properties" => %{}, "additionalProperties" => false}
+      assert hints.params.explicit.schema == hints.params.inferred.schema
+      refute Map.has_key?(hints.returns, :schema)
+    end
+
+    test "an unbounded var stays unconstrained alongside a variable named var" do
+      params = SpecEdgeFixture.__api__(:unbounded).hints.params
+      refute Map.has_key?(params.free, :schema)
+      assert params.constrained.schema == %{"type" => "integer"}
+      assert Enum.any?(Descripex.typeless_params([SpecEdgeFixture]), &match?(%{param: :free, reason: :no_type_info}, &1))
+    end
+
+    test "named args and bounded variables resolve, recursive bounds terminate" do
+      params = SpecEdgeFixture.__api__(:bind).hints.params
+      assert params.a.schema == %{"type" => "number"}
+      assert params.b.schema == %{"type" => "string"}
+      assert params.c.schema == %{"type" => "array", "items" => params.b.schema}
+      refute Map.has_key?(SpecEdgeFixture.__api__(:recursive).hints.params.tree, :schema)
+    end
+
+    test "overloads retain both signatures and combine only fully typed positions" do
+      entry = SpecEdgeFixture.__api__(:pick)
+
+      assert String.split(entry.spec, "\n") == [
+               "pick(integer(), atom(), integer(), atom()) :: :ok",
+               "pick(String.t(), String.t(), term(), {atom(), integer()}) :: :ok"
+             ]
+
+      params = entry.hints.params
+      assert params.id.schema == %{"anyOf" => [%{"type" => "integer"}, %{"type" => "string"}]}
+      assert params.label.schema == %{"type" => "string"}
+      refute Map.has_key?(params.data, :schema)
+      refute Map.has_key?(params.handle, :schema)
+    end
+
+    test "nullable and list unions convert, exchange data and explicit schemas stay out of diagnostics" do
+      params = SpecEdgeFixture.__api__(:parse).hints.params
+      assert params.nullable.schema == %{"anyOf" => [%{"type" => "integer"}, %{"type" => "string"}]}
+      assert params.labels.schema == %{"type" => "array", "items" => %{"type" => "string"}}
+      assert params.fetched.schema == %{"type" => "integer"}
+      refute Map.has_key?(params.unknown, :schema)
+      assert params.uuid.schema == %{"type" => "string", "format" => "uuid"}
+
+      assert Map.new(Descripex.typeless_params([SpecEdgeFixture]), &{&1.param, &1.reason}) == %{
+               free: :no_type_info,
+               opaque: :unconvertible,
+               unrestricted: :no_type_info,
+               wildcard: :no_type_info,
+               tree: :unconvertible,
+               data: :no_type_info,
+               handle: :unconvertible
+             }
+    end
+
+    test "every supported opt type maps to its schema and unsupported types stay bare" do
+      opts = SpecEdgeFixture.__api__(:configure).hints.opts
+
+      assert Map.new(opts, fn {key, value} -> {key, value[:schema]} end) == %{
+               atom: %{"type" => "string"},
+               binary: %{"type" => "string"},
+               boolean: %{"type" => "boolean"},
+               float: %{"type" => "number"},
+               integer: %{"type" => "integer"},
+               map: %{"type" => "object"},
+               neg_integer: %{"type" => "integer", "maximum" => -1},
+               non_neg_integer: %{"type" => "integer", "minimum" => 0},
+               number: %{"type" => "number"},
+               pos_integer: %{"type" => "integer", "minimum" => 1},
+               string: %{"type" => "string"},
+               list: nil,
+               list_or_map: nil,
+               tuple: nil,
+               unknown: nil
+             }
     end
   end
 

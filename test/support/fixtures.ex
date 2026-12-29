@@ -257,3 +257,95 @@ defmodule Descripex.Test.PerArityFixture do
   @spec lookup(atom(), term(), atom()) :: tuple()
   def lookup(key, fallback, scope), do: {key, fallback, scope}
 end
+
+defmodule Descripex.Test.SchemaUnconvertible do
+  @moduledoc "On-disk spec for a map with non-atom keys and sized bitstrings."
+  use Descripex
+
+  api(:store, "Store words by slot.", params: [words: [kind: :value]])
+  @spec store(%{required(non_neg_integer()) => <<_::256>>}) :: :ok
+  def store(_words), do: :ok
+end
+
+defmodule Descripex.Test.SpecEdgeFixture do
+  @moduledoc "Spec argument annotations, bounded variables and overloaded contracts."
+  use Descripex
+
+  api(:bind, "Bind values.", params: [a: [kind: :value], b: [kind: :value], c: [kind: :value]])
+  @spec bind(a :: number(), x, [x]) :: :ok when x: String.t()
+  def bind(_a, _b, _c), do: :ok
+
+  api(:empty_maps, "Compare explicit and inferred empty maps.",
+    params: [explicit: [kind: :value, schema: %{}], inferred: [kind: :value, schema: nil]],
+    returns: %{type: :atom, schema: nil}
+  )
+
+  @spec empty_maps(term(), %{}) :: :ok
+  def empty_maps(_explicit, _inferred), do: :ok
+
+  api(:unbounded, "Distinguish the var marker from a parameter named var.",
+    params: [free: [kind: :value], constrained: [kind: :value]]
+  )
+
+  @spec unbounded(x, var) :: {x, var} when x: var, var: integer()
+  def unbounded(free, constrained), do: {free, constrained}
+
+  api(:recursive, "Recursive bound.", params: [tree: [kind: :value]])
+  @spec recursive(x) :: :ok when x: [x]
+  def recursive(_tree), do: :ok
+
+  api(:pick, "Overloaded positions.",
+    params: [id: [kind: :value], label: [kind: :value], data: [kind: :value], handle: [kind: :value]]
+  )
+
+  @spec pick(integer(), atom(), integer(), atom()) :: :ok
+  @spec pick(String.t(), String.t(), term(), {atom(), integer()}) :: :ok
+  def pick(_id, _label, _data, _handle), do: :ok
+
+  api(:parse, "Union arguments.",
+    params: [
+      nullable: [kind: :value],
+      labels: [kind: :value],
+      opaque: [kind: :value],
+      unrestricted: [kind: :value],
+      wildcard: [kind: :value],
+      fetched: [kind: :exchange_data],
+      unknown: [kind: :exchange_data],
+      uuid: [kind: :value, schema: %{"type" => "string", "format" => "uuid"}]
+    ]
+  )
+
+  @spec parse(
+          integer() | String.t() | nil,
+          list(atom() | String.t()),
+          integer() | pid(),
+          integer() | term(),
+          any() | binary(),
+          integer(),
+          term(),
+          pid()
+        ) :: :ok
+  def parse(_nullable, _labels, _opaque, _unrestricted, _wildcard, _fetched, _unknown, _uuid), do: :ok
+
+  @options for type <- [
+                 :atom,
+                 :binary,
+                 :boolean,
+                 :float,
+                 :integer,
+                 :map,
+                 :neg_integer,
+                 :non_neg_integer,
+                 :number,
+                 :pos_integer,
+                 :string,
+                 :list,
+                 :list_or_map,
+                 :tuple,
+                 :unknown
+               ],
+               do: {type, [type: type]}
+  api(:configure, "Option types.", opts: @options)
+  @spec configure(keyword()) :: :ok
+  def configure(_opts), do: :ok
+end
